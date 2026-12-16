@@ -361,10 +361,19 @@ fn law16_bic_imm_rule_is_emittable() {
 // the probe-7 forbidden form and must never be emitted.
 // ---------------------------------------------------------------------------
 
+// Law 15 (revised): `mul|mul` words in ONE bundle read PRE-BUNDLE register
+// values — the hardware is fully parallel inside a bundle. Evidence: seg 1458
+// cert on DSP5, where a packed forward chain `mul r3, r5, r4 | mul r0, r3, r2`
+// (r3 = [03bd] = 0, r4 = [c2d0], r2 = [c2cf] = 0.5, r5 = 0.5 pre-chain) made
+// 0x200A read `old_r3 * r2` = 0.25 on silicon, NOT the chain value 0. Probe
+// P3 hex `1503 1402 0442` re-read: producer `r1 <- r4*r2`, consumer
+// `r0 <- r4*r2` — a PARALLEL pair sharing pre-bundle r4/r2, not a RAW chain.
+// The scheduler must therefore keep a `mul` RAW consumer in a LATER bundle.
 #[test]
-fn law15_mulmul_forward_chains_packed_in_one_bundle() {
+fn law15_mulmul_raw_never_packed_in_one_bundle() {
     let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
-    // P3 shape: mul r1, r0, r2 | mul r0, r1, r2  (forward chain, r1 in both).
+    // Producer/consumer mul chain sharing one register (the packed shape that
+    // mis-evaluated on silicon).
     let k = build_kernel("law15_mulmul", |k| {
         let in1 = k.slot(0x0021);
         let in2 = k.slot(0x0022);
@@ -373,9 +382,9 @@ fn law15_mulmul_forward_chains_packed_in_one_bundle() {
         let x = in1.get();
         let z = in2.get();
         let a = x * z; // producer mul
-        let b = a * z; // consumer mul, reads the producer's value
-        o1.set(a);
-        o2.set(b);
+        let b = a * z; // consumer mul, RAW on `a`
+        o1.set(b);
+        o2.set(a);
     });
     let exported = export_kernel_bundle(
         &k,
@@ -394,35 +403,40 @@ fn law15_mulmul_forward_chains_packed_in_one_bundle() {
     )
     .unwrap();
 
-    let mut packed_forward = false;
+    // Silicon law: no bundle may contain two `mul` ops where one reads a
+    // register the other writes (parallel pre-bundle reads would consume the
+    // STALE value — the 0x200A = 0.25 cert failure).
     for bundle in sched["blocks"][0]["bundles"].as_array().unwrap() {
         let ops = bundle["ops"].as_array().unwrap();
-        let muls: Vec<(usize, &serde_json::Value)> = ops
+        let muls: Vec<&serde_json::Value> = ops
             .iter()
-            .enumerate()
-            .filter(|(_, o)| o["mnemonic"].as_str() == Some("mul"))
+            .filter(|o| o["mnemonic"].as_str() == Some("mul"))
             .collect();
-        for (i, (_, p)) in muls.iter().enumerate() {
-            for (j, (_, c)) in muls.iter().enumerate().skip(i + 1) {
-                let p_out = p["out_regs"].as_array().unwrap()[0].as_u64().unwrap();
-                let c_in = c["in_regs"].as_array().unwrap();
-                let forward = c_in.iter().any(|r| r.as_u64() == Some(p_out));
-                if forward {
-                    assert!(
-                        i < j,
-                        "law 15: producer mul must precede the consumer in the bundle, got ops {p:?} then {c:?}"
-                    );
-                    packed_forward = true;
+        for (pi, p) in muls.iter().enumerate() {
+            let p_out = p["out_regs"].as_array().unwrap()[0].as_u64().unwrap();
+            for (ci, c) in muls.iter().enumerate() {
+                if pi == ci {
+                    continue; // self-reference (rD = rD * rY) is one word, legal
                 }
+                let c_in = c["in_regs"].as_array().unwrap();
+                assert!(
+                    !c_in.iter().any(|r| r.as_u64() == Some(p_out)),
+                    "law 15 (parallel pre-bundle reads): mul RAW chain packed in one bundle: {p:?} -> {c:?}, bundle ops: {ops:?}"
+                );
             }
         }
     }
-    assert!(
-        packed_forward,
-        "law 15 (P3): the forward `mul|mul` chain must pack into ONE bundle \
-         (producer first); every scheduled bundle: {}",
-        sched["blocks"][0]["bundles"]
-    );
+
+    // The sim keeps the chain value exact (separate bundles): [0020] = x*z*z.
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    // `k.slot(0x0021)` addresses Bank0 (slot high nibble = bank).
+    state.write_mem(MemAddr { bank: MemBank::Bank0, offset: 0x0021 }, w(0.5));
+    state.write_mem(MemAddr { bank: MemBank::Bank0, offset: 0x0022 }, w(0.25));
+    interp.step(&k, &mut state).expect("law15 kernel must run");
+    let rd = |off: u16| state.read_mem(MemAddr { bank: MemBank::Bank0, offset: off });
+    assert_eq!(rd(0x0010), w(0.03125));
+    assert_eq!(rd(0x0020), w(0.125));
 }
 
 // ---------------------------------------------------------------------------

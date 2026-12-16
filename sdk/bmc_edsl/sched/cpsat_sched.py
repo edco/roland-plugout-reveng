@@ -248,15 +248,10 @@ def compute_asap_alap(
             if v in val_def:
                 d = val_def[v]
                 d_min_lat = min(c.latency for c in prob.insts[d].candidates)
-                # Law 15 (probe P3): forward `mul|mul` chains share one bundle
-                # (bundle word order = execution order) — same as the model's
-                # relaxed RAW edge, so ASAP/ALAP windows stay consistent.
-                fwd = (
-                    d < i
-                    and all(c.mnemonic == "mul" for c in prob.insts[d].candidates)
-                    and all(c.mnemonic == "mul" for c in inst.candidates)
-                )
-                edges.append((d, i, 0 if fwd else 1 + d_min_lat))
+                # Law 15 REVISION (seg 1458 cert, DSP5): mul|mul bundles read
+                # PRE-BUNDLE registers (packed chain produced 0x200A=0.25 =
+                # old-input product on silicon); full separation everywhere.
+                edges.append((d, i, 1 + d_min_lat))
     for dep in prob.deps:
         s = id_to_idx[dep.src_inst]
         d = id_to_idx[dep.dst_inst]
@@ -356,23 +351,15 @@ def list_schedule_block(
     same_cycle_group: dict[int, list[int]] = defaultdict(list)
     same_cycle_rep: dict[int, int] = {}
 
-    # Law 15 (probe P3 `1503 1402 0442`, DSP5, [0020] = 0.125 forward, 2/2 frames):
-    # a FORWARD `mul|mul` chain may issue in ONE bundle (bundle word order =
-    # execution order; the consumer sees the producer's word, law 15). Only
-    # index-ordered pairs (producer packed first) get delta 0; the reverse shape
-    # (probe 7 forbidden) keeps the +1 separation.
-    def _fwd_mul(d: int, i: int) -> bool:
-        return (
-            d < i
-            and prob.insts[d].candidates[chosen_cand[d]].mnemonic == "mul"
-            and prob.insts[i].candidates[chosen_cand[i]].mnemonic == "mul"
-        )
-
+    # Law 15 REVISION (seg 1458 cert, DSP5): mul|mul bundles read PRE-BUNDLE
+    # registers (packed chain gave 0x200A = 0.25 = old-input product on silicon;
+    # probe P3 `1503 1402 0442` is a parallel pair, not a RAW chain), so RAW
+    # keeps full +1+lat separation.
     for i, inst in enumerate(prob.insts):
         for v in inst.inputs:
             if v in val_def:
                 d = val_def[v]
-                lat = 0 if _fwd_mul(d, i) else 1 + prob.insts[d].candidates[chosen_cand[d]].latency
+                lat = 1 + prob.insts[d].candidates[chosen_cand[d]].latency
                 preds[i].append((d, lat))
                 succs[d].append((i, lat))
 
@@ -529,23 +516,9 @@ def list_schedule_block(
         for i in ready:
             _try_pack([i] + same_cycle_group.get(i, []))
 
-        # Law 15 chain pack: forward `mul` consumers of ops packed this cycle
-        # join the bundle *after* their producer (word order = execution order).
-        if cur_ops:
-            cur_set = set(cur_ops)
-            for m in list(cur_ops):
-                for s, w in succs[m]:
-                    if w != 0 or s in cur_set or s not in unscheduled:
-                        continue
-                    if not _fwd_mul(m, s):
-                        continue
-                    if any(
-                        p not in cur_set and (sched_cycle[p] < 0 or sched_cycle[p] + w2 > t)
-                        for p, w2 in preds[s]
-                    ):
-                        continue
-                    if _try_pack([s] + same_cycle_group.get(s, [])):
-                        cur_set.add(s)
+        # Law 15 REVISION (seg 1458 cert, DSP5): no forward mul-chain pack —
+        # mul|mul bundles read PRE-BUNDLE registers on silicon (packed chain
+        # produced 0x200A = 0.25 = old-input product). Full RAW separation.
 
         if not cur_ops:
             if ready:
@@ -597,19 +570,8 @@ def _inorder_schedule_block(
         unscheduled = [i for i in range(n) if i not in same_cycle_rep]
         unsched_set = set(unscheduled)
 
-        # Law 15 chain support: successor adjacency + forward-mul predicate
-        # (local scope: this pass only has `preds`).
-        succs_local: dict[int, list[tuple[int, int]]] = defaultdict(list)
-        for ci in range(n):
-            for p, w in preds[ci]:
-                succs_local[p].append((ci, w))
-
-        def _fwd_mul_local(d: int, i: int) -> bool:
-            return (
-                d < i
-                and prob.insts[d].candidates[chosen_cand[d]].mnemonic == "mul"
-                and prob.insts[i].candidates[chosen_cand[i]].mnemonic == "mul"
-            )
+        # Law 15 REVISION (seg 1458 cert, DSP5): mul-chain packing removed —
+        # silicon reads PRE-BUNDLE registers in mul|mul bundles.
 
         # Track live values so greedy packing never exceeds `reg_budget` and causes
         # `_linear_scan_regalloc` to reject the whole schedule.
@@ -746,88 +708,8 @@ def _inorder_schedule_block(
                     sim_live = cand_live
                     sim_rem = cand_rem
 
-            # Law 15 (probe P3 `1503 1402`): forward `mul` consumers chain into
-            # this bundle right after their producer (word order = execution
-            # order); reverse-shape pairs stay separated.
-            cur_set = set(cur_ops)
-            chain: list[int] = []
-            for m in cur_ops:
-                for s, w in succs_local[m]:
-                    if w != 0 or s in cur_set or s not in unsched_set or s in chain:
-                        continue
-                    if not _fwd_mul_local(m, s):
-                        continue
-                    if any(
-                        p not in cur_set and (sched_cycle[p] < 0 or sched_cycle[p] + w2 > t)
-                        for p, w2 in preds[s]
-                    ):
-                        continue
-                    chain.append(s)
-            for s in chain:
-                if len(cur_ops) >= max_bundle_ops:
-                    break
-                grp = [s] + same_cycle_group.get(s, [])
-                cand_live = set(sim_live)
-                cand_rem = dict(sim_rem)
-                for m in grp:
-                    for v in set(prob.insts[m].inputs):
-                        cand_rem[v] = cand_rem.get(v, 0) - 1
-                        if cand_rem[v] <= 0:
-                            cand_live.discard(v)
-                    for v in prob.insts[m].outputs:
-                        if cand_rem.get(v, 0) > 0:
-                            cand_live.add(v)
-                if len(cand_live) > reg_budget:
-                    continue
-
-                trial_ops = cur_ops + grp
-                unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = 0
-                cc_true = defaultdict(int)
-                cc_false = defaultdict(int)
-                bank_ports = defaultdict(int)
-                for m in trial_ops:
-                    cand = prob.insts[m].candidates[chosen_cand[m]]
-                    if cand.unit in UNITS:
-                        unit_counts[UNITS.index(cand.unit)] += 1
-                    if cand.unit == "M":
-                        n_mac += 1
-                    if cand.mnemonic == "jmp":
-                        n_jmp += 1
-                    if cand.uses_ref:
-                        n_ref += 1
-                    if cand.imm_byte_sizes:
-                        imm_bytes += sum(cand.imm_byte_sizes)
-                        max_imm = max(max_imm, max(cand.imm_byte_sizes))
-                    if _cand_is_non_r_mac_c(cand):
-                        n_non_r_mac_c += 1
-                    if prob.insts[m].mem_bank is not None:
-                        bank_ports[(prob.insts[m].mem_bank, prob.insts[m].mem_is_write)] += 1
-                    cc = prob.insts[m].cond_cc
-                    if cc is not None:
-                        if prob.insts[m].cond_negate:
-                            cc_true[cc] += 1
-                        else:
-                            cc_false[cc] += 1
-                for cc in set(cc_true) | set(cc_false):
-                    unit_counts[4] += max(cc_true[cc], cc_false[cc])
-                total_mul = sum(prob.insts[m].mul_units for m in trial_ops)
-                port_ok = all(
-                    cnt <= (1 if bank == 5 and not is_wr else 2)
-                    for (bank, is_wr), cnt in bank_ports.items()
-                )
-                if total_mul > 2 or not port_ok:
-                    continue
-                fit = _find_class_for_bundle(
-                    classes, unit_counts, n_mac, n_jmp, n_ref, imm_bytes, max_imm, n_non_r_mac_c
-                )
-                if fit is not None:
-                    cur_ops = trial_ops
-                    cur_cls, cur_blen = fit
-                    picked.append(s)
-                    sim_live = cand_live
-                    sim_rem = cand_rem
-                    cur_set.add(s)
+            # Law 15 REVISION (seg 1458 cert, DSP5): no forward mul-chain pack
+            # (silicon reads PRE-BUNDLE registers; see compute_asap_alap note).
 
             if cur_cls is None:
                 return None
@@ -1036,23 +918,18 @@ def schedule_block_cpsat(
         for v in inst.inputs:
             val_uses[v].append(i)
 
-    # Law 15 (probe P3 `1503 1402 0442`, DSP5, [0020] = 0.125 forward, 2/2 frames):
-    # a FORWARD `mul|mul` chain may issue in ONE bundle — bundle word order is
-    # execution order (the consumer reads the value the producer's earlier word
-    # wrote). Bundles emit ops sorted by inst index, so only index-ordered
-    # (producer-first) pairs relax to `cycle[u] >= cycle[d]`; the reverse shape
-    # stays separated (probe 7 forbids same-bundle consumer-writes-producer-src).
-    def _all_mul(i: int) -> bool:
-        return all(c.mnemonic == "mul" for c in prob.insts[i].candidates)
-
     for v, uses in val_uses.items():
         if v in val_def_inst:
             d = val_def_inst[v]
             for u in uses:
-                if d < u and _all_mul(d) and _all_mul(u):
-                    model.Add(cycle[u] >= cycle[d])
-                else:
-                    model.Add(cycle[u] >= cycle[d] + 1 + inst_latency[d])
+                # Law 15 REVISION (seg 1458 cert, DSP5): silicon shows mul|mul
+                # bundles read PRE-BUNDLE register values — the port's packed
+                # chain `mul r3, r5, r4 | mul r0, r3, r2` yielded r0 = old_r3 *
+                # r2 = [c2cf]*[c2d0] = 0.25 on 0x200A, not the chain value 0.
+                # Probe P3 `1503 1402 0442` is a parallel pair (consumer reads
+                # r4/r2, not the producer's r1), never a register RAW chain.
+                # Keep full +1+lat separation.
+                model.Add(cycle[u] >= cycle[d] + 1 + inst_latency[d])
 
     for edge in prob.deps:
         s = id_to_idx[edge.src_inst]

@@ -1105,8 +1105,16 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2"
+# Pipelined 3-term MAC: result available TWO cycles after issue.
+# Evidence (seg1458 cert, DSP5): stock consumes its only two mac_p1p2 producers
+# at distance 2 (L24/L26 -> L28 `mul r0, r0, r3`, with .free padding); stock's
+# 2-product mac_p1wc3 IS consumed at distance 1 (L3 -> L4 st r0), and k845's
+# BIT-EXACT program consumes mac_p1p2c3 at distance 1 — so the extra tick is
+# specific to the 3-product form. The port's distance-1 consumers of mac_p1p2
+# (diffuser, 14 sites) produced the clean phase-lag signature on 0x036E/0x0352.
 [rules.action]
 kind = "map"
+latency_cycles = 1
 op = "mac" # rD <- rX*Y + W + rC*Z (confirmed by seg1458 line 17: mac_p1p2 r0, r0, r3, -r1, r3, r1)
 inputs = [
   { from = "field", name = "X" },
