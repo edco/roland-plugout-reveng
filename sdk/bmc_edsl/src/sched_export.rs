@@ -385,6 +385,12 @@ fn legalize_block(
             Op::Mad { mul_b: Operand::Val(v), .. } if !allow_mad_on_mac => {
                 copy_if_shared(v, &mut new_insts);
             }
+            Op::Ymacd { y: Operand::Val(yv), d: Operand::Val(dv), .. } => {
+                // Law 14 (probe P4): `ymacd` writes back BOTH `rD` (dest-read RMW)
+                // and `rY` (`OperandWrite`) — shared input values need private copies.
+                copy_if_shared(yv, &mut new_insts);
+                copy_if_shared(dv, &mut new_insts);
+            }
             _ => {}
         }
 
@@ -543,7 +549,7 @@ fn export_single_block(
         };
         let mul_units = match &inst.op {
             Op::Mac { p1, p2, .. } => (p1.is_some() as u8) + (p2.is_some() as u8),
-            Op::Mul(..) | Op::Mad { .. } => 1,
+            Op::Mul(..) | Op::Mad { .. } | Op::Ymacd { .. } => 1,
             Op::Newton { .. } | Op::Newton1 { .. } => 2,
             _ => 0,
         };
@@ -764,6 +770,11 @@ fn enumerate_candidates(
             dedup_candidates(&mut cands);
             Ok(cands)
         }
+        // Law 14 (`ymacd`, probe P4): operands bind in rule order
+        // [X, dest_read(D), Y]; results [rD = X*Y, rY = rY + X*rD_pre].
+        Op::Ymacd { x, y, d } => match_op_rules(
+            block, inst, OpKind::Ymacd, &[*x, *d, *y], &inst.results, poked_imms, rules, cfg,
+        ),
         Op::Mac { .. } => enumerate_mac_candidates(block, inst, poked_imms, rules, cfg),
         Op::Newton { d, d1, y } => match_op_rules(
             block, inst, OpKind::Newton, &[Operand::Val(*d), Operand::Val(*d1), Operand::Val(*y)],
@@ -1889,6 +1900,7 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
         Op::Mad { mul_a, mul_b, addend, .. } => {
             rw_op(mul_a, f, t) | rw_op(mul_b, f, t) | rw_op(addend, f, t)
         }
+        Op::Ymacd { x, y, d } => rw_op(x, f, t) | rw_op(y, f, t) | rw_op(d, f, t),
         Op::Mac { p1, w, p2, .. } => {
             let mut c = rw_term(p1, f, t);
             if let Some(wo) = w { c |= rw_op(wo, f, t); }

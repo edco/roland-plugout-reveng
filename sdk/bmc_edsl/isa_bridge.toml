@@ -40,14 +40,17 @@ sub_prod = false
 [[rules]]
 family = "alu_a"
 mnemonic = "ymacd"
+# Law 14 (probe P4 hex `0902 0842`, DSP5, 2/2 frames, `mc-1r1/tools/probe_r3_outgain.py`):
+# 2-destination op — rD <- X*Y (the D accumulator is DISCARDED, unlike `mad`) and
+# side-writes rY <- rY + X*rD_pre; rX untouched. Measured r0=0.25,r1=0.5,r2=0.75
+# -> r0 = 0.375, r2 = 0.875, r1 = 0.5.
+policy = "both"
 [rules.action]
 kind = "map"
-op = "mad"
+op = "ymacd"
 imm_width = "Imm32"
 inputs = [{ from = "field", name = "X" }, { from = "dest_read", field = "D" }, { from = "field", name = "Y" }]
-outputs = [{ to = "field", name = "D" }]
-[rules.action.attrs]
-sub_prod = false
+outputs = [{ to = "field", name = "D" }, { to = "operand_write", name = "Y" }]
 
 [[rules]]
 family = "alu_a"

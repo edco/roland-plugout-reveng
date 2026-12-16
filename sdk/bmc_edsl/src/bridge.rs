@@ -238,6 +238,7 @@ pub enum OpKind {
     AddH,
     Mul,
     Mad,
+    Ymacd,
     Newton,
     Newton1,
     Mac,
@@ -296,7 +297,7 @@ pub struct OpSig {
 
 impl OpKind {
     pub const ALL: &'static [OpKind] = &[
-        Self::Mov, Self::Add, Self::Sub, Self::Add3, Self::AddH, Self::Mul, Self::Mad,
+        Self::Mov, Self::Add, Self::Sub, Self::Add3, Self::AddH, Self::Mul, Self::Mad, Self::Ymacd,
         Self::Newton, Self::Newton1, Self::Mac, Self::Min, Self::Max, Self::Abs,
         Self::MaxAbs, Self::AbsAdd, Self::SubAbs, Self::ScalePow2, Self::Frexp,
         Self::Ldexp, Self::Bitwise, Self::Bic, Self::PhAdd, Self::PhSub, Self::PhAbs,
@@ -323,6 +324,7 @@ impl OpKind {
             Self::Add3 | Self::Mad => {
                 OpSig { inputs: Some(3), outputs: 1, takes_ref_slot: None }
             }
+            Self::Ymacd => OpSig { inputs: Some(3), outputs: 2, takes_ref_slot: None },
             Self::Newton | Self::Newton1 => {
                 OpSig { inputs: Some(3), outputs: 3, takes_ref_slot: None }
             }

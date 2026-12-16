@@ -207,18 +207,18 @@ fn law14_ymacd_p4_two_destination_semantics() {
     let d_old = pk.ld(0x0300); // r0 = 0.25
     let x = pk.ld(0x0301); // r1 = 0.5
     let y = pk.ld(0x0302); // r2 = 0.75
-    // The ymacd bridge lowering must model the 2-destination P4 law:
+    // The ymacd bridge lowering models the 2-destination P4 law:
     // results = [D = X*Y, Y = Y + X*D_pre].
-    let res = pk.push(Op::Mad {
-        mul_a: Operand::Val(x),
-        mul_b: Operand::Val(d_old),
-        addend: Operand::Val(y),
-        sub_prod: false,
+    let res = pk.push(Op::Ymacd {
+        x: Operand::Val(x),
+        y: Operand::Val(y),
+        d: Operand::Val(d_old),
     });
     let d_new = res[0];
+    let y_new = res[1];
     pk.st(0x0010, d_new); // st r0, [0010]
     pk.st(0x0020, x); // st r1, [0020]  (X untouched law)
-    pk.st(0x0030, y); // st r2, [0030]  (the Y side write must land here)
+    pk.st(0x0030, y_new); // st r2, [0030]  (the Y side write must land here)
     let k = pk.finish();
 
     let interp = Interpreter::new(McHooks);
@@ -252,6 +252,27 @@ fn law14_ymacd_p4_two_destination_semantics() {
         w(0.875),
         "P4: ymacd side-writes rY = Y + X*rD_pre = 0.75 + 0.5*0.25 = 0.875"
     );
+
+    // Emission path: the bridge rule must emit the real `ymacd rD, rX, rY`
+    // mnemonic (not a `mad`/`mac` stand-in), with the Y side write bound to rY's
+    // register (OperandWrite RMW pair).
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export P4 ymacd kernel");
+    let emitted = run_py_pipeline("law14_ymacd_p4", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+    let ymacd_line = asm_src
+        .lines()
+        .find(|l| l.contains("ymacd "))
+        .expect("emitted asm must contain the ymacd mnemonic:\n{asm_src}");
+    println!("law14 ymacd line: {ymacd_line}");
 }
 
 // ---------------------------------------------------------------------------

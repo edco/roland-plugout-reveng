@@ -278,12 +278,22 @@ pub enum Op {
     AddH { a: Operand, b: Operand, hreg: HReg },
     /// `mul`: `d <- x * y`
     Mul(Operand, Operand),
-    /// `mad` (`addend + a*b`), `ymacd` (`addend + a*b`), `ymsubd` (`addend - a*b`)
+    /// `mad` (`addend + a*b`), `ymsubd` (`addend - a*b`); see `Ymacd` for `ymacd`
     Mad {
         mul_a: Operand,
         mul_b: Operand,
         addend: Operand,
         sub_prod: bool,
+    },
+    /// `ymacd`: 2-destination MAC (probe P4 `0902 0842`, law 14 in
+    /// `mc-1r1/docs/AUDIO_AND_DSP.md`): results `[rD, rY] = [X*Y, rY + X*rD_pre]`
+    /// — the `rD` accumulator is *discarded* (unlike `mad`) and the `rY`
+    /// register receives the accumulate side-write (`rD_pre` = D's
+    /// pre-instruction value). `rX` is untouched.
+    Ymacd {
+        x: Operand,
+        y: Operand,
+        d: Operand,
     },
     /// `newton`: `(rD, r(D+1), rY) <- (d*d1, 2 - d1*y, d1*y)` (3 results)
     Newton { d: ValueId, d1: ValueId, y: ValueId },
@@ -321,7 +331,8 @@ pub enum Op {
     Ldexp { x: ValueId, exp: ValueId },
     /// `and`, `andn`, `or`, `orn`, `xor`, `xnor` (+ `1`/`i` twins)
     Bitwise { op: BitOp, x: ValueId, y: Operand },
-    /// `bic`: bit/sign copy op (delegated to HardwareHooks)
+    /// `bic`: sign-copy op (delegated to HardwareHooks): `rD <- +-rY`, `rX` is a
+    /// don't-care shadow, single destination (isa.json `alu_b` `b11_8=14`, probes P2/P5).
     Bic { x: ValueId, y: Operand },
 
     // --- Unit B phase shaping (`e_family = 3`) ---
@@ -444,7 +455,7 @@ impl Op {
             | Self::SetFlags { .. }
             | Self::Nop => 0,
 
-            Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) => 2,
+            Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) | Self::Ymacd { .. } => 2,
 
             Self::Newton { .. }
             | Self::Newton1 { .. }
@@ -481,6 +492,11 @@ impl Op {
                 f(*mul_a);
                 f(*mul_b);
                 f(*addend);
+            }
+            Self::Ymacd { x, y, d } => {
+                f(*x);
+                f(*y);
+                f(*d);
             }
             Self::Newton { d, d1, y } | Self::Newton1 { d, d1, y } => {
                 val(*d);

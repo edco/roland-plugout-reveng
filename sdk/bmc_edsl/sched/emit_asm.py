@@ -249,26 +249,17 @@ def format_unit_tokens(
         and len(in_regs) == 1
     )
 
-    # `ymacd rD, rX, Y` computes `rD <- Y + rX * rD` (`dest_read(D)` is one of the two
-    # multiply factors in `in_regs[0..2]`, and `in_regs[2]` is the `Y` accumulator).
+    # `ymacd rD, rX, rY` is the law-14 2-destination op (probe P4 `0902 0842`,
+    # DSP5 2/2 frames): rD <- X*Y (accumulator discarded), side-write
+    # rY <- rY + X*rD_pre; rX untouched. The `dest_read(D)` operand shares
+    # rD's register (RMW pair), so it is the in_regs entry equal to `out_regs[0]`.
     if mnem == "ymacd" and out_regs:
-        d_reg = out_regs[0]
         if len(in_regs) == 3:
-            # visit_inputs order for Op::Mad { x, y, acc } is [x, y, acc]
-            if in_regs[0] == d_reg and not in_neg[0]:
-                in_regs = [in_regs[1], in_regs[2]]
-                in_neg = [in_neg[1], in_neg[2]]
-            else:
-                in_regs = [in_regs[0], in_regs[2]]
-                in_neg = [in_neg[0], in_neg[2]]
+            # visit_inputs order for Op::Ymacd { x, y, d } is [x, y, d]; drop D.
+            in_regs, in_neg = [in_regs[0], in_regs[1]], [in_neg[0], in_neg[1]]
         elif len(in_regs) == 2 and "Y" in imms_by_field:
-            # acc is an immediate in `Y`; drop the `dest_read(D)` factor
-            if in_regs[0] == d_reg and not in_neg[0]:
-                in_regs = [in_regs[1]]
-                in_neg = [in_neg[1]]
-            else:
-                in_regs = [in_regs[0]]
-                in_neg = [in_neg[0]]
+            # dest_read(D) shadowed by an immediate: drop the D factor
+            in_regs, in_neg = [in_regs[0]], [in_neg[0]]
 
     # `ph_clamp` hardware encoding requires `Y >= 8` (negated reg `-rY`: `clamp(-rY, -1, 1)`).
     if mnem == "ph_clamp" and in_neg:

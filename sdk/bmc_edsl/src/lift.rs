@@ -761,6 +761,8 @@ impl<'a> Lifter<'a> {
             OpKind::AddH => Op::AddH { a: ops[0], b: ops[1], hreg: req_hreg(bundle, unit, a.hreg)? },
             OpKind::Mul => Op::Mul(ops[0], ops[1]),
             OpKind::Mad => Op::Mad { mul_a: ops[0], mul_b: ops[1], addend: ops[2], sub_prod: a.sub_prod },
+            // Law 14 (probe P4): rule input order [X, dest_read(D), Y].
+            OpKind::Ymacd => Op::Ymacd { x: ops[0], y: ops[2], d: ops[1] },
             OpKind::Newton => Op::Newton {
                 d: self.expect_val(blk, ops[0]),
                 d1: self.expect_val(blk, ops[1]),
