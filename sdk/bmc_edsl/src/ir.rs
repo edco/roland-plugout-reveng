@@ -302,12 +302,18 @@ pub enum Op {
 
     // --- MAC unit (unifies all ~50 certified mac_* variants) ---
     /// `d <- ((±p1) + w + p2) * (if half { 0.5 } else { 1.0 })`
+    /// `w_mul_c` (law 17, probe P6): for rules whose hardware computes
+    /// `rD <- rX*Y + W*C + Z` (the `mac_p1p2` W field is a FACTOR of the P2
+    /// C-term, not an addend). The scheduler binds `(W, C, Z) = (Ct, Zt, Wt)`
+    /// so the hardware result equals the tree above; `lift` sets the flag so
+    /// the interpreter evaluates lifted words as `p1 + w*C + Z`.
     Mac {
         p1: Option<MacTerm>,
         neg_p1: bool,
         w: Option<Operand>,
         p2: Option<MacTerm>,
         half: bool,
+        w_mul_c: bool,
     },
 
     // --- Unit B min/max/abs/shifts/bitwise ---

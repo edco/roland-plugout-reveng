@@ -785,7 +785,7 @@ impl<'a> Lifter<'a> {
                 let p1 = take_term(&ops, &mut i, a.p1_shape);
                 let w = if a.has_w { let v = ops[i]; i += 1; Some(v) } else { None };
                 let p2 = take_term(&ops, &mut i, a.p2_shape);
-                Op::Mac { p1, neg_p1: a.neg_p1, w, p2, half: a.half }
+                Op::Mac { p1, neg_p1: a.neg_p1, w, p2, half: a.half, w_mul_c: a.w_mul_c }
             }
             OpKind::Min => Op::Min(ops[0], ops[1]),
             OpKind::Max => Op::Max(ops[0], ops[1]),

@@ -697,6 +697,7 @@ fn enumerate_candidates(
                 poked_imms,
                 rules,
                 cfg,
+                false,
             )?;
             for c in &mut mov_cands {
                 c.rmw_pairs.push((base_v.0, dst_v.0));
@@ -704,28 +705,28 @@ fn enumerate_candidates(
             Ok(mov_cands)
         }
 
-        Op::Mov(src) => match_op_rules(block, inst, OpKind::Mov, &[*src], &inst.results, poked_imms, rules, cfg),
+        Op::Mov(src) => match_op_rules(block, inst, OpKind::Mov, &[*src], &inst.results, poked_imms, rules, cfg, false),
         Op::Add(a, b) => {
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
-                cands.extend(match_op_rules(block, inst, OpKind::Add, &[x, y], &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::Add, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
                 if let Operand::NegVal(neg_v) = x {
                     cands.extend(match_op_rules(
-                        block, inst, OpKind::Sub, &[Operand::Val(neg_v), y], &inst.results, poked_imms, rules, cfg,
+                        block, inst, OpKind::Sub, &[Operand::Val(neg_v), y], &inst.results, poked_imms, rules, cfg, false
                     )?);
                 }
             }
             dedup_candidates(&mut cands);
             Ok(cands)
         }
-        Op::Sub(x, y) => match_op_rules(block, inst, OpKind::Sub, &[*x, *y], &inst.results, poked_imms, rules, cfg),
+        Op::Sub(x, y) => match_op_rules(block, inst, OpKind::Sub, &[*x, *y], &inst.results, poked_imms, rules, cfg, false),
         Op::Add3(a, b, c) => {
             let mut cands = Vec::new();
             for perm in [
                 [*a, *b, *c], [*a, *c, *b], [*b, *a, *c],
                 [*b, *c, *a], [*c, *a, *b], [*c, *b, *a],
             ] {
-                cands.extend(match_op_rules(block, inst, OpKind::Add3, &perm, &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::Add3, &perm, &inst.results, poked_imms, rules, cfg, false)?);
             }
             dedup_candidates(&mut cands);
             Ok(cands)
@@ -733,7 +734,7 @@ fn enumerate_candidates(
         Op::AddH { a, b, .. } => {
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
-                cands.extend(match_op_rules(block, inst, OpKind::AddH, &[x, y], &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::AddH, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
             }
             dedup_candidates(&mut cands);
             Ok(cands)
@@ -741,7 +742,7 @@ fn enumerate_candidates(
         Op::Mul(a, b) => {
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
-                cands.extend(match_op_rules(block, inst, OpKind::Mul, &[x, y], &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::Mul, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
             }
             dedup_candidates(&mut cands);
             Ok(cands)
@@ -750,7 +751,7 @@ fn enumerate_candidates(
             let mut cands = Vec::new();
             for (a, b) in [(*mul_a, *mul_b), (*mul_b, *mul_a)] {
                 cands.extend(match_op_rules(
-                    block, inst, OpKind::Mad, &[a, b, *addend], &inst.results, poked_imms, rules, cfg,
+                    block, inst, OpKind::Mad, &[a, b, *addend], &inst.results, poked_imms, rules, cfg, false
                 )?);
             }
             // Optional non-RMW MAC fallback (`mac_p1` / `mac_p1w2`) on MC-101 silicon.
@@ -762,6 +763,7 @@ fn enumerate_candidates(
                         w: Some(*addend),
                         p2: None,
                         half: false,
+                        w_mul_c: false,
                     },
                     ..inst.clone()
                 };
@@ -773,21 +775,21 @@ fn enumerate_candidates(
         // Law 14 (`ymacd`, probe P4): operands bind in rule order
         // [X, dest_read(D), Y]; results [rD = X*Y, rY = rY + X*rD_pre].
         Op::Ymacd { x, y, d } => match_op_rules(
-            block, inst, OpKind::Ymacd, &[*x, *d, *y], &inst.results, poked_imms, rules, cfg,
+            block, inst, OpKind::Ymacd, &[*x, *d, *y], &inst.results, poked_imms, rules, cfg, false
         ),
         Op::Mac { .. } => enumerate_mac_candidates(block, inst, poked_imms, rules, cfg),
         Op::Newton { d, d1, y } => match_op_rules(
             block, inst, OpKind::Newton, &[Operand::Val(*d), Operand::Val(*d1), Operand::Val(*y)],
-            &inst.results, poked_imms, rules, cfg,
+            &inst.results, poked_imms, rules, cfg, false
         ),
         Op::Newton1 { d, d1, y } => match_op_rules(
             block, inst, OpKind::Newton1, &[Operand::Val(*d), Operand::Val(*d1), Operand::Val(*y)],
-            &inst.results, poked_imms, rules, cfg,
+            &inst.results, poked_imms, rules, cfg, false
         ),
         Op::Min(a, b) => {
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
-                cands.extend(match_op_rules(block, inst, OpKind::Min, &[x, y], &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::Min, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
             }
             dedup_candidates(&mut cands);
             Ok(cands)
@@ -795,56 +797,56 @@ fn enumerate_candidates(
         Op::Max(a, b) => {
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
-                cands.extend(match_op_rules(block, inst, OpKind::Max, &[x, y], &inst.results, poked_imms, rules, cfg)?);
+                cands.extend(match_op_rules(block, inst, OpKind::Max, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
             }
             dedup_candidates(&mut cands);
             Ok(cands)
         }
-        Op::Abs(a) => match_op_rules(block, inst, OpKind::Abs, &[*a], &inst.results, poked_imms, rules, cfg),
-        Op::MaxAbs(x, y) => match_op_rules(block, inst, OpKind::MaxAbs, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg),
-        Op::AbsAdd(x, y) => match_op_rules(block, inst, OpKind::AbsAdd, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg),
-        Op::SubAbs { x, y } => match_op_rules(block, inst, OpKind::SubAbs, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg),
-        Op::ScalePow2 { x, .. } => match_op_rules(block, inst, OpKind::ScalePow2, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Frexp(x) => match_op_rules(block, inst, OpKind::Frexp, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Ldexp { x, exp } => match_op_rules(block, inst, OpKind::Ldexp, &[Operand::Val(*x), Operand::Val(*exp)], &inst.results, poked_imms, rules, cfg),
-        Op::Bitwise { x, y, .. } => match_op_rules(block, inst, OpKind::Bitwise, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg),
-        Op::Bic { x, y } => match_op_rules(block, inst, OpKind::Bic, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg),
-        Op::PhAdd(a, b) => match_op_rules(block, inst, OpKind::PhAdd, &[Operand::Val(*a), Operand::Val(*b)], &inst.results, poked_imms, rules, cfg),
-        Op::PhSub(a, b) => match_op_rules(block, inst, OpKind::PhSub, &[Operand::Val(*a), Operand::Val(*b)], &inst.results, poked_imms, rules, cfg),
-        Op::PhAbs(x) => match_op_rules(block, inst, OpKind::PhAbs, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::PhClamp(x) => match_op_rules(block, inst, OpKind::PhClamp, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::PhWrap(x) => match_op_rules(block, inst, OpKind::PhWrap, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::PhTri(x) => match_op_rules(block, inst, OpKind::PhTri, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::PhMod2(x) => match_op_rules(block, inst, OpKind::PhMod2, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::PhNeg(x) => match_op_rules(block, inst, OpKind::PhNeg, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::DivSeed { num, den } => match_op_rules(block, inst, OpKind::DivSeed, &[Operand::Val(*num), Operand::Val(*den)], &inst.results, poked_imms, rules, cfg),
-        Op::RecipSeed(x) => match_op_rules(block, inst, OpKind::RecipSeed, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::SqrtSplit(x) => match_op_rules(block, inst, OpKind::SqrtSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::ExpSplit(x) => match_op_rules(block, inst, OpKind::ExpSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Log2Split(x) => match_op_rules(block, inst, OpKind::Log2Split, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::AtanhSplit(x) => match_op_rules(block, inst, OpKind::AtanhSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Sign(x) => match_op_rules(block, inst, OpKind::Sign, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Floor(x) => match_op_rules(block, inst, OpKind::Floor, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::Ceil(x) => match_op_rules(block, inst, OpKind::Ceil, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg),
-        Op::ReadF5 { .. } => match_op_rules(block, inst, OpKind::ReadF5, &[], &inst.results, poked_imms, rules, cfg),
-        Op::AddHMod512 { d, .. } => match_op_rules(block, inst, OpKind::AddHMod512, &[Operand::Val(*d)], &inst.results, poked_imms, rules, cfg),
+        Op::Abs(a) => match_op_rules(block, inst, OpKind::Abs, &[*a], &inst.results, poked_imms, rules, cfg, false),
+        Op::MaxAbs(x, y) => match_op_rules(block, inst, OpKind::MaxAbs, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg, false),
+        Op::AbsAdd(x, y) => match_op_rules(block, inst, OpKind::AbsAdd, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg, false),
+        Op::SubAbs { x, y } => match_op_rules(block, inst, OpKind::SubAbs, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg, false),
+        Op::ScalePow2 { x, .. } => match_op_rules(block, inst, OpKind::ScalePow2, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Frexp(x) => match_op_rules(block, inst, OpKind::Frexp, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Ldexp { x, exp } => match_op_rules(block, inst, OpKind::Ldexp, &[Operand::Val(*x), Operand::Val(*exp)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Bitwise { x, y, .. } => match_op_rules(block, inst, OpKind::Bitwise, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg, false),
+        Op::Bic { x, y } => match_op_rules(block, inst, OpKind::Bic, &[Operand::Val(*x), *y], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhAdd(a, b) => match_op_rules(block, inst, OpKind::PhAdd, &[Operand::Val(*a), Operand::Val(*b)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhSub(a, b) => match_op_rules(block, inst, OpKind::PhSub, &[Operand::Val(*a), Operand::Val(*b)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhAbs(x) => match_op_rules(block, inst, OpKind::PhAbs, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhClamp(x) => match_op_rules(block, inst, OpKind::PhClamp, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhWrap(x) => match_op_rules(block, inst, OpKind::PhWrap, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhTri(x) => match_op_rules(block, inst, OpKind::PhTri, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhMod2(x) => match_op_rules(block, inst, OpKind::PhMod2, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::PhNeg(x) => match_op_rules(block, inst, OpKind::PhNeg, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::DivSeed { num, den } => match_op_rules(block, inst, OpKind::DivSeed, &[Operand::Val(*num), Operand::Val(*den)], &inst.results, poked_imms, rules, cfg, false),
+        Op::RecipSeed(x) => match_op_rules(block, inst, OpKind::RecipSeed, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::SqrtSplit(x) => match_op_rules(block, inst, OpKind::SqrtSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::ExpSplit(x) => match_op_rules(block, inst, OpKind::ExpSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Log2Split(x) => match_op_rules(block, inst, OpKind::Log2Split, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::AtanhSplit(x) => match_op_rules(block, inst, OpKind::AtanhSplit, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Sign(x) => match_op_rules(block, inst, OpKind::Sign, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Floor(x) => match_op_rules(block, inst, OpKind::Floor, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Ceil(x) => match_op_rules(block, inst, OpKind::Ceil, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::ReadF5 { .. } => match_op_rules(block, inst, OpKind::ReadF5, &[], &inst.results, poked_imms, rules, cfg, false),
+        Op::AddHMod512 { d, .. } => match_op_rules(block, inst, OpKind::AddHMod512, &[Operand::Val(*d)], &inst.results, poked_imms, rules, cfg, false),
         Op::LoadDirect(r) => {
             ensure_fixed_memref(block, inst.id, *r)?;
-            match_op_rules(block, inst, OpKind::LoadDirect, &[], &inst.results, poked_imms, rules, cfg)
+            match_op_rules(block, inst, OpKind::LoadDirect, &[], &inst.results, poked_imms, rules, cfg, false)
         }
         Op::StoreDirect { addr, val } => {
             ensure_fixed_memref(block, inst.id, *addr)?;
-            match_op_rules(block, inst, OpKind::StoreDirect, &[*val], &[], poked_imms, rules, cfg)
+            match_op_rules(block, inst, OpKind::StoreDirect, &[*val], &[], poked_imms, rules, cfg, false)
         }
-        Op::LoadIndexed { .. } => match_op_rules(block, inst, OpKind::LoadIndexed, &[], &inst.results, poked_imms, rules, cfg),
-        Op::StoreIndexed { val, .. } => match_op_rules(block, inst, OpKind::StoreIndexed, &[*val], &[], poked_imms, rules, cfg),
-        Op::LoadRegIndirect { addr, .. } => match_op_rules(block, inst, OpKind::LoadRegIndirect, &[Operand::Val(*addr)], &inst.results, poked_imms, rules, cfg),
-        Op::StoreRegIndirect { addr, val, .. } => match_op_rules(block, inst, OpKind::StoreRegIndirect, &[Operand::Val(*addr), *val], &[], poked_imms, rules, cfg),
-        Op::SetHReg { val, .. } => match_op_rules(block, inst, OpKind::SetHReg, &[*val], &[], poked_imms, rules, cfg),
-        Op::TapRequest { addr, .. } => match_op_rules(block, inst, OpKind::TapRequest, &[Operand::Val(*addr)], &[], poked_imms, rules, cfg),
-        Op::Dsp6EnvWrite { val, .. } => match_op_rules(block, inst, OpKind::Dsp6EnvWrite, &[*val], &[], poked_imms, rules, cfg),
-        Op::Cmp(a, b) => match_op_rules(block, inst, OpKind::Cmp, &[Operand::Val(*a), *b], &[], poked_imms, rules, cfg),
-        Op::SetFlags { .. } => match_op_rules(block, inst, OpKind::SetFlags, &[], &[], poked_imms, rules, cfg),
+        Op::LoadIndexed { .. } => match_op_rules(block, inst, OpKind::LoadIndexed, &[], &inst.results, poked_imms, rules, cfg, false),
+        Op::StoreIndexed { val, .. } => match_op_rules(block, inst, OpKind::StoreIndexed, &[*val], &[], poked_imms, rules, cfg, false),
+        Op::LoadRegIndirect { addr, .. } => match_op_rules(block, inst, OpKind::LoadRegIndirect, &[Operand::Val(*addr)], &inst.results, poked_imms, rules, cfg, false),
+        Op::StoreRegIndirect { addr, val, .. } => match_op_rules(block, inst, OpKind::StoreRegIndirect, &[Operand::Val(*addr), *val], &[], poked_imms, rules, cfg, false),
+        Op::SetHReg { val, .. } => match_op_rules(block, inst, OpKind::SetHReg, &[*val], &[], poked_imms, rules, cfg, false),
+        Op::TapRequest { addr, .. } => match_op_rules(block, inst, OpKind::TapRequest, &[Operand::Val(*addr)], &[], poked_imms, rules, cfg, false),
+        Op::Dsp6EnvWrite { val, .. } => match_op_rules(block, inst, OpKind::Dsp6EnvWrite, &[*val], &[], poked_imms, rules, cfg, false),
+        Op::Cmp(a, b) => match_op_rules(block, inst, OpKind::Cmp, &[Operand::Val(*a), *b], &[], poked_imms, rules, cfg, false),
+        Op::SetFlags { .. } => match_op_rules(block, inst, OpKind::SetFlags, &[], &[], poked_imms, rules, cfg, false),
     }
 }
 
@@ -855,30 +857,46 @@ fn enumerate_mac_candidates(
     rules: &EmittableRules<'_>,
     cfg: &ExportConfig,
 ) -> Result<Vec<CandidateJson>, ExportError> {
-    let Op::Mac { p1, neg_p1, w, p2, half } = &inst.op else { unreachable!() };
+    let Op::Mac { p1, neg_p1, w, p2, half, .. } = &inst.op else { unreachable!() };
     let p1_perms = mac_term_perms(*p1);
     let p2_perms = mac_term_perms(*p2);
 
     let mut cands = Vec::new();
-    let mut try_order = |t1: &Option<MacTerm>, t2: &Option<MacTerm>| -> Result<(), ExportError> {
+    let try_order = |t1: &Option<MacTerm>, t2: &Option<MacTerm>| -> Result<Vec<CandidateJson>, ExportError> {
         let mut flat = Vec::new();
         push_term_ops(*t1, &mut flat);
         if let Some(wv) = *w {
             flat.push(wv);
         }
         push_term_ops(*t2, &mut flat);
-        cands.extend(match_op_rules(
-            block, inst, OpKind::Mac, &flat, &inst.results, poked_imms, rules, cfg,
-        )?);
-        Ok(())
+        match_op_rules(block, inst, OpKind::Mac, &flat, &inst.results, poked_imms, rules, cfg, false)
+    };
+
+    // Law 17 (probe P6): hardware `mac_p1p2` computes `rX*Y + W*C + Z` (the W
+    // field FACTORS the P2 C-term). To emit a tree op `p1 + Wt + Ct*Zt` on it,
+    // bind (W, C, Z) = (Zt, Ct, Wt): hardware evaluates p1 + Zt*Ct + Wt. This
+    // keeps the C-factor in the C field (where NegVal/negation is legal) and
+    // swaps the two plain addends between the W and Z fields.
+    let try_order_wmul = |t1: &Option<MacTerm>, t2: &Option<MacTerm>| -> Result<Vec<CandidateJson>, ExportError> {
+        if let (Some(wv), Some(MacTerm::Product(c, z))) = (*w, *t2) {
+            let mut flat = Vec::new();
+            push_term_ops(*t1, &mut flat);
+            flat.push(z);
+            flat.push(c);
+            flat.push(wv);
+            return match_op_rules(block, inst, OpKind::Mac, &flat, &inst.results, poked_imms, rules, cfg, true);
+        }
+        Ok(Vec::new())
     };
 
     for t1 in &p1_perms {
         for t2 in &p2_perms {
-            try_order(t1, t2)?;
+            cands.extend(try_order(t1, t2)?);
+            cands.extend(try_order_wmul(t1, t2)?);
             // If `!neg_p1`, P1 and P2 are interchangeable (lets an imm coefficient land on P2).
             if !*neg_p1 && t1.is_some() && t2.is_some() {
-                try_order(t2, t1)?;
+                cands.extend(try_order(t2, t1)?);
+                cands.extend(try_order_wmul(t2, t1)?);
             }
         }
     }
@@ -917,6 +935,7 @@ fn match_op_rules(
     poked_imms: &[PokedDecl],
     rules: &EmittableRules<'_>,
     cfg: &ExportConfig,
+    wswap: bool,
 ) -> Result<Vec<CandidateJson>, ExportError> {
     let Some(list) = rules.by_op.get(&kind) else { return Ok(Vec::new()) };
     let mut out = Vec::new();
@@ -925,6 +944,13 @@ fn match_op_rules(
         if !attrs_compatible(&inst.op, er) {
             continue;
         }
+        // Law 17 (`w_mul_c` rules, e.g. `mac_p1p2`): bind ONLY the swapped
+        // flat (W, C, Z) = (Ct, Zt, Wt) built by `enumerate_mac_candidates`;
+        // plain flats are for `w_mul_c == false` rules only.
+        if er.mapping.attrs.w_mul_c != wswap {
+            continue;
+        }
+
         if let Some(cand) = try_bind_rule(er, &inst.op, operands, results, poked_imms, cfg) {
             out.push(cand);
         }
@@ -937,7 +963,11 @@ fn attrs_compatible(op: &Op, er: &EmittableRule<'_>) -> bool {
     match op {
         Op::AddH { hreg, .. } | Op::SetHReg { hreg, .. } => a.hreg == Some(*hreg as u8),
         Op::Mad { sub_prod, .. } => a.sub_prod == *sub_prod,
-        Op::Mac { p1, neg_p1, w, p2, half } => {
+        Op::Mac { p1, neg_p1, w, p2, half, .. } => {
+            // The rule's `w_mul_c` flag is gated by the `wswap` parameter in
+            // `match_op_rules` (plain flats bind `w_mul_c = false` rules,
+            // swapped flats bind `w_mul_c = true` rules), so it is not checked
+            // here; the structural fields are formula-independent.
             a.neg_p1 == *neg_p1
                 && a.has_w == w.is_some()
                 && a.half == *half

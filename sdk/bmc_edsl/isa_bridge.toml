@@ -1105,17 +1105,20 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2"
-# Pipelined 3-term MAC: result available TWO cycles after issue.
-# Evidence (seg1458 cert, DSP5): stock consumes its only two mac_p1p2 producers
-# at distance 2 (L24/L26 -> L28 `mul r0, r0, r3`, with .free padding); stock's
-# 2-product mac_p1wc3 IS consumed at distance 1 (L3 -> L4 st r0), and k845's
-# BIT-EXACT program consumes mac_p1p2c3 at distance 1 — so the extra tick is
-# specific to the 3-product form. The port's distance-1 consumers of mac_p1p2
-# (diffuser, 14 sites) produced the clean phase-lag signature on 0x036E/0x0352.
+# Law 17 (probe P6, `mc-1r1/tools/probe_l17_latency.py`, DSP5): the W field
+# MULTIPLIES the P2 C-factor: rD <- rX*Y + W*C + Z. Probe: X=0.5, Y=0.25,
+# W=-0.5, C=0.25, Z=0.5 -> rD=+0.5 (=0.125-0.125+0.5), NOT the addend reading
+# -0.25. The scheduler compensates in `enumerate_mac_candidates` by binding
+# (W, C, Z) = (Ct, Zt, Wt) for tree op `p1 + Wt + Ct*Zt`.
+# The earlier "latency_cycles = 1" claim is RETRACTED: P6 shows the result
+# consumable ONE cycle after issue (distance-1 store saw the fresh value, not
+# the stale marker), and P7b shows bank-2 window loads consumable at distance
+# 1 — the seg1458 phase-lag fix's true cause was the law-15 revert, not a
+# 3-product writeback tick. P7/P7b: bank-2 tap mapping is addr+tick
+# (st[4018] -> ld[4017] one frame later; reverse direction is invisible).
 [rules.action]
 kind = "map"
-latency_cycles = 1
-op = "mac" # rD <- rX*Y + W + rC*Z (confirmed by seg1458 line 17: mac_p1p2 r0, r0, r3, -r1, r3, r1)
+op = "mac"
 inputs = [
   { from = "field", name = "X" },
   { from = "field", name = "Y" },
@@ -1130,6 +1133,7 @@ neg_p1 = false
 has_w = true
 p2_shape = "product"
 half = false
+w_mul_c = true
 
 [[rules]]
 family = "mac"
@@ -1323,6 +1327,7 @@ p1_shape = "single"
 neg_p1 = true
 has_w = true
 p2_shape = "product"
+w_mul_c = true
 half = false
 
 [[rules]]

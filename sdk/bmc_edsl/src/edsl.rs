@@ -987,7 +987,7 @@ impl Lowerer {
                 let p1 = self.lower_mac_arg(p1);
                 let w = w.map(|s| self.lower_operand(s));
                 let p2 = self.lower_mac_arg(p2);
-                self.emit(None, Op::Mac { p1, neg_p1, w, p2, half })[0]
+                self.emit(None, Op::Mac { p1, neg_p1, w, p2, half, w_mul_c: false })[0]
             }
             Expr::Min(x, y) => {
                 let (a, b) = (self.lower_operand(x), self.lower_operand(y));
@@ -1071,7 +1071,7 @@ impl Lowerer {
                 }
             });
             acc = Some(Operand::Val(
-                self.emit(None, Op::Mac { p1: Some(p1), neg_p1: neg1, w, p2: Some(p2), half: false })[0],
+                self.emit(None, Op::Mac { p1: Some(p1), neg_p1: neg1, w, p2: Some(p2), half: false, w_mul_c: false })[0],
             ));
         }
 

@@ -151,6 +151,7 @@ impl MachineState {
 pub enum InterpError {
     StepLimitExceeded,
     MissingPoked(PokedId),
+    Shape(&'static str),
 }
 
 /// Bit-exact BMC-IR interpreter.
@@ -351,7 +352,7 @@ impl<H: HardwareHooks> Interpreter<H> {
                 ));
             }
 
-            Op::Mac { p1, neg_p1, w, p2, half } => {
+            Op::Mac { p1, neg_p1, w, p2, half, w_mul_c } => {
                 let eval_term = |t: &Option<MacTerm>| -> Result<i128, InterpError> {
                     Ok(match t {
                         None => 0,
@@ -366,11 +367,31 @@ impl<H: HardwareHooks> Interpreter<H> {
                     })
                 };
                 let p1_q = eval_term(p1)?;
-                let w_q = match w {
-                    Some(op) => self.eval_operand(*op, kernel, state, vals)?.to_q64(),
-                    None => 0,
+                // Law 17 (probe P6, `tools/probe_l17_latency.py`): in the
+                // `mac_p1p2` hardware form the W field MULTIPLIES the P2
+                // C-factor and Z is the addend:  p1 + W*C + Z.
+                let (w_q, p2_q) = if *w_mul_c {
+                    let Some(MacTerm::Product(c_op, z_op)) = *p2 else {
+                        return Err(InterpError::Shape(
+                            "w_mul_c Mac requires a P2 product term",
+                        ));
+                    };
+                    let w_q = match w {
+                        Some(op) => {
+                            let wv = self.eval_operand(*op, kernel, state, vals)?;
+                            let cv = self.eval_operand(c_op, kernel, state, vals)?;
+                            product_q64(wv, cv)
+                        }
+                        None => 0,
+                    };
+                    (w_q, self.eval_operand(z_op, kernel, state, vals)?.to_q64())
+                } else {
+                    let w_q = match w {
+                        Some(op) => self.eval_operand(*op, kernel, state, vals)?.to_q64(),
+                        None => 0,
+                    };
+                    (w_q, eval_term(p2)?)
                 };
-                let p2_q = eval_term(p2)?;
                 set1!(eval_mac_q64(p1_q, *neg_p1, w_q, p2_q, *half));
             }
 

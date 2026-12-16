@@ -6,11 +6,17 @@
 //!   `mad`), and side-writes `rY <- rY + X*rD_pre` (`rD_pre` = D's pre-instruction
 //!   value). Measured 2/2 frames: `(r0,r1,r2) = (0.25,0.5,0.75)` ->
 //!   `r0 = 0.375`, `r2 = 0.875`, `r1` untouched.
-//! * Law 15 / probe **P3**: `mul r1,r0,r2 | mul r0,r1,r2` in ONE bundle is legal
-//!   and executes *forward* (word order): the second `mul` reads the value the
-//!   first `mul` just wrote. Measured `[0020] = 0.125` for r0=r1=r2=0.5 (2/2
-//!   frames); the snapshot reading (`0.25`) is the value the *reverse* order
-//!   would produce, so producer-first word order is the enforceable law.
+//! * Law 15 (RETRACTED + REVERSED, seg-1458 cert evidence DSP5): intra-bundle
+//!   registers read PRE-BUNDLE state, so a RAW `mul|mul` pair must NEVER pack
+//!   into one bundle. The original probe P3 reading ("forward") is retracted:
+//!   hex `1503 1402 0442` re-reads as a PARALLEL pair (`r1<-r4*r2 | r0<-r4*r2`),
+//!   and the packed RAW chain on silicon computed the consumer from the STALE
+//!   pre-bundle register (`0x200A = 0.25 = old_r3 * [c2cf]`).
+//! * Law 17 / probe **P6** (`probe_l17_latency.py`): `mac_p1p2` W field is a
+//!   FACTOR of the P2 C-term: `rD <- rX*Y + W*C + Z` (measured `+0.5`, the
+//!   addend reading `X*Y + W + C*Z = -0.25` is refuted). P6 also shows the
+//!   result consumable ONE cycle after issue (latency-2 claim retracted);
+//!   P7b shows bank-2 window loads consumable at distance 1.
 //! * Law 16 / probes **P2 + P5**: `bic rD, rX, #imm` writes `rD <- imm` (the
 //!   `alu_b` `b11_8=14` variant, `result: "rD <- +-rY"`): `rX` is a don't-care
 //!   shadow (P2: `[0010]` is the constant `-0.1176147459` = word `9E1BFFFF`
@@ -28,8 +34,8 @@ use bmc_edsl::bridge::BridgeSpec;
 use bmc_edsl::bridge_validate::{IsaDoc, ValidatedIsa, validate_bridge};
 use bmc_edsl::interp::{FlagLatch, HardwareHooks, Interpreter, MachineState};
 use bmc_edsl::ir::{
-    Block, BlockId, CoreKind, Inst, InstId, Kernel, MemAddr, MemBank, MemRef, Op, Operand,
-    Terminator, ValueId,
+    Block, BlockId, CoreKind, Inst, InstId, Kernel, MacTerm, MemAddr, MemBank, MemRef, Op,
+    Operand, Terminator, ValueId,
 };
 use bmc_edsl::numfmt::{DspWord, ImmWidth};
 use bmc_edsl::prelude::*;
@@ -519,4 +525,48 @@ fn run_py_pipeline(
     );
 
     serde_json::from_str(&std::fs::read_to_string(&asm_path).unwrap()).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// Law 17 / probe P6: `mac_p1p2` formula `rD <- rX*Y + W*C + Z`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law17_mac_p1p2_w_multiplies_c_p6() {
+    // P6 (mc-1r1/tools/probe_l17_latency.py, DSP5): `mac_p1p2 r7, r0, r1,
+    // -r2, r1, r2` with r0=0.5, r1=0.25, r2=0.5 -> [0010] = +0.5 =
+    // X*Y + W*C + Z (0.125 + (-0.5*0.25) + 0.5). The addend reading
+    // (X*Y + W + C*Z = -0.25) is refuted by silicon. At the IR level we pin
+    // the w_mul_c evaluation with positive operands: X=0.5, Y=0.25, W=1.0,
+    // C=0.5, Z=0.125 -> 0.125 + 0.5 + 0.125 = 0.75; the addend reading
+    // (0.125 + 1.0 + 0.0625 = 1.1875) must NOT appear.
+    let mut pk = ProbeKernel::new("law17_mac_p1p2_p6");
+    let x = pk.ld(0x0300); // 0.5
+    let y = pk.ld(0x0301); // 0.25
+    let wv = pk.ld(0x0302); // 1.0
+    let cv = pk.ld(0x0303); // 0.5
+    let zv = pk.ld(0x0304); // 0.125
+    let res = pk.push(Op::Mac {
+        p1: Some(MacTerm::Product(Operand::Val(x), Operand::Val(y))),
+        neg_p1: false,
+        w: Some(Operand::Val(wv)),
+        p2: Some(MacTerm::Product(Operand::Val(cv), Operand::Val(zv))),
+        half: false,
+        w_mul_c: true,
+    });
+    pk.st(0x0010, res[0]);
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    for (off, v) in [(0x0300, 0.5), (0x0301, 0.25), (0x0302, 1.0), (0x0303, 0.5), (0x0304, 0.125)] {
+        state.write_mem(MemAddr { bank: MemBank::Bank1, offset: off }, w(v));
+    }
+    interp.step(&k, &mut state).expect("P6 kernel must run");
+
+    assert_eq!(
+        bank1(&state, 0x0010),
+        w(0.75),
+        "P6 law: rD = X*Y + W*C + Z; the addend reading (1.1875) is refuted"
+    );
 }

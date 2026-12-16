@@ -160,7 +160,19 @@ pub struct OpAttrs {
     #[serde(default)]
     pub has_w: bool,
     #[serde(default)]
+    pub w_shape: Option<TermShape>,
+    #[serde(default)]
     pub p2_shape: Option<TermShape>,
+    /// Law 17 (probe P6, `mc-1r1/tools/probe_l17_latency.py`, DSP5): the MAC
+    /// unit computes `rD <- rX*Y + W*C + Z` — the W field is a FACTOR of the
+    /// C field, and Z is the plain addend (the ISA string "rX*Y + W + rC*Z"
+    /// is refuted: P6 `mac_p1p2 r7, r0, r1, -r2, r1, r2` with .5/.25/.5 gave
+    /// +0.5 = 0.125 + (-0.5*0.25) + 0.5, not -0.25; and the stock allpass line
+    /// `mac_p1p2 r0, r0, r3, -r1, r3, r1` becomes `(r0-r1)*r3 + r1`).
+    /// `w_shape` declares the W-slot term shape per rule: `product` (W*C, the
+    /// `mac_p1p2` family, with `p2_shape = "single"`), `single` (the W-as-
+    /// addend families: `mac_p1w*`/`mac_p1wc3`, whose emitted words are
+    /// cert-validated on outlets 0x2008/0x200A/0x200B).
     #[serde(default)]
     pub bit_op: Option<BitOpDef>,
     #[serde(default)]

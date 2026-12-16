@@ -101,6 +101,11 @@ pub fn seg1458() -> Kernel {
         s_b[5].set(yb);
 
         // 3. Pre-delay + cross-diffuser + 4-stage Schroeder allpass (lines 16..36)
+        // Law 17 (probe P6, `mc-1r1/tools/probe_l17_latency.py`): stock's
+        // `mac_p1p2 r0, r0, r3, -r1, r3, r1` reads `rX*Y + W*C + Z` (the W
+        // field FACTORS the C field), i.e. the textbook allpass
+        // `(d0 - d1)*rc + d1` below; the scheduler binds the swapped flat
+        // `(W, C, Z)` for `w_mul_c` rules (isa_bridge.toml).
         let g2 = master_scale.get();
         k.slot(0x4014).set((ya * g2).round());
         k.slot(0x4015).set((yb * g2).round());
