@@ -1,0 +1,487 @@
+//! Sim-model tests for the three Rung-3 silicon laws pinned by the seg-1458
+//! output-gain micro-probes (`mc-1r1/tools/probe_r3_outgain.py`, DSP5):
+//!
+//! * Law 14 / probe **P4** (`AUDIO_AND_DSP.md`): `ymacd rD, rX, rY` is a
+//!   2-destination op: `rD <- X*Y` (the D accumulator is *discarded*, unlike
+//!   `mad`), and side-writes `rY <- rY + X*rD_pre` (`rD_pre` = D's pre-instruction
+//!   value). Measured 2/2 frames: `(r0,r1,r2) = (0.25,0.5,0.75)` ->
+//!   `r0 = 0.375`, `r2 = 0.875`, `r1` untouched.
+//! * Law 15 / probe **P3**: `mul r1,r0,r2 | mul r0,r1,r2` in ONE bundle is legal
+//!   and executes *forward* (word order): the second `mul` reads the value the
+//!   first `mul` just wrote. Measured `[0020] = 0.125` for r0=r1=r2=0.5 (2/2
+//!   frames); the snapshot reading (`0.25`) is the value the *reverse* order
+//!   would produce, so producer-first word order is the enforceable law.
+//! * Law 16 / probes **P2 + P5**: `bic rD, rX, #imm` writes `rD <- imm` (the
+//!   `alu_b` `b11_8=14` variant, `result: "rD <- +-rY"`): `rX` is a don't-care
+//!   shadow (P2: `[0010]` is the constant `-0.1176147459` = word `9E1BFFFF`
+//!   across the whole `rX` sweep), and the Y-dest register is left untouched
+//!   (P5: `bic r4,r3,#0.5` -> `r4 = 0.5`, `r3` unchanged).
+//!
+//! These tests are the sim-model contract for the `k1458_fx` output-gain fix;
+//! they must run FAIL before the toolchain models the laws and PASS after.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use bmc_edsl::bridge::BridgeSpec;
+use bmc_edsl::bridge_validate::{IsaDoc, ValidatedIsa, validate_bridge};
+use bmc_edsl::interp::{FlagLatch, HardwareHooks, Interpreter, MachineState};
+use bmc_edsl::ir::{
+    Block, BlockId, CoreKind, Inst, InstId, Kernel, MemAddr, MemBank, MemRef, Op, Operand,
+    Terminator, ValueId,
+};
+use bmc_edsl::numfmt::{DspWord, ImmWidth};
+use bmc_edsl::prelude::*;
+use bmc_edsl::sched_export::{ExportConfig, export_kernel_bundle};
+
+fn w(x: f64) -> DspWord {
+    DspWord::from_f64_nearest(x)
+}
+
+// ---------------------------------------------------------------------------
+// Minimal Mc101 hardware hooks for the probes exercised here.
+// ---------------------------------------------------------------------------
+
+struct McHooks;
+
+impl HardwareHooks for McHooks {
+    fn eval_cond(&self, _cc: bmc_edsl::ir::CondCode, _flags: &[FlagLatch; 5]) -> bool {
+        false
+    }
+
+    fn eval_bitwise(&self, _op: bmc_edsl::ir::BitOp, _x: DspWord, _y: DspWord) -> DspWord {
+        DspWord::ZERO
+    }
+
+    /// Law 16 (probes P2 + P5): `bic rD, rX, Y` -> `rD <- rY` (the `alu_b`
+    /// `b11_8 = 14` variant, isa.json `result: "rD <- +-rY"`, DspProbe
+    /// law/B5_bic 12/12 seeds). P2: `rD` is the constant imm `9E1BFFFF` over
+    /// the whole `rX` sweep (X don't-care shadow); P5: sign of the imm is
+    /// kept (`+0.5 -> +0.5`) and the `rY` register is untouched.
+    fn eval_bic(&self, _x: DspWord, y: DspWord) -> DspWord {
+        y
+    }
+
+    fn eval_newton1(&self, _d: DspWord, _d1: DspWord, _y: DspWord) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_divseed(&self, _num: DspWord, _den: DspWord) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_recipseed(&self, _y: DspWord) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_sqrtsplit(&self, _y: DspWord) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_expsplit(&self, _y: DspWord) -> [DspWord; 2] {
+        [DspWord::ZERO; 2]
+    }
+    fn eval_log2split(&self, _y: DspWord) -> [DspWord; 2] {
+        [DspWord::ZERO; 2]
+    }
+    fn eval_atanhsplit(&self, _y: DspWord) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_f5(&self, _y: u8, _ring_pos: u32) -> DspWord {
+        DspWord::ZERO
+    }
+    fn eval_tap(
+        &self,
+        _addr: DspWord,
+        _width: bmc_edsl::ir::TapWidth,
+        _aux: u8,
+        _delay_ram: &[DspWord],
+        _ring_pos: u32,
+    ) -> [DspWord; 3] {
+        [DspWord::ZERO; 3]
+    }
+    fn eval_opaque(
+        &self,
+        _tag: &str,
+        _raw_words: &[u16],
+        _inputs: &[DspWord],
+        num_outputs: usize,
+    ) -> Vec<DspWord> {
+        vec![DspWord::ZERO; num_outputs]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hand-built Kernel helper (probe-shaped, no eDSL sugar).
+// ---------------------------------------------------------------------------
+
+struct ProbeKernel {
+    k: Kernel,
+    next_val: u32,
+    next_inst: u32,
+}
+
+impl ProbeKernel {
+    fn new(name: &str) -> Self {
+        Self {
+            k: Kernel {
+                name: name.into(),
+                entry: BlockId(0),
+                required_core: CoreKind::Standard,
+                sym_slots: Vec::new(),
+                blocks: vec![Block {
+                    id: BlockId(0),
+                    params: Vec::new(),
+                    insts: Vec::new(),
+                    term: Terminator::Return,
+                }],
+                poked_imms: Vec::new(),
+                ring_shifts: Vec::new(),
+                num_values: 0,
+            },
+            next_val: 0,
+            next_inst: 0,
+        }
+    }
+
+    fn push(&mut self, op: Op) -> Vec<ValueId> {
+        let n = op.num_results();
+        let results: Vec<ValueId> = (0..n)
+            .map(|_| {
+                let v = ValueId(self.next_val);
+                self.next_val += 1;
+                v
+            })
+            .collect();
+        self.k.blocks[0].insts.push(Inst {
+            id: InstId(self.next_inst),
+            results: results.clone(),
+            pred: None,
+            op,
+            origin: None,
+        });
+        self.next_inst += 1;
+        results
+    }
+
+    fn ld(&mut self, offset: u16) -> ValueId {
+        self.push(Op::LoadDirect(MemRef::Fixed(MemAddr {
+            bank: MemBank::Bank1,
+            offset,
+        })))[0]
+    }
+
+    fn st(&mut self, offset: u16, v: ValueId) {
+        self.push(Op::StoreDirect {
+            addr: MemRef::Fixed(MemAddr {
+                bank: MemBank::Bank1,
+                offset,
+            }),
+            val: Operand::Val(v),
+        });
+    }
+
+    fn finish(mut self) -> Kernel {
+        self.k.num_values = self.next_val;
+        self.k.validate().expect("probe kernel must validate");
+        self.k
+    }
+}
+
+fn bank1(mem: &MachineState, offset: u16) -> DspWord {
+    mem.read_mem(MemAddr {
+        bank: MemBank::Bank1,
+        offset,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Law 14 / P4: `ymacd` is a 2-destination op (accumulator discarded in D,
+// product accumulated into Y). The current bridge lowers it to `mad`
+// (`D <- Y + X*D`), which reproduces neither measured register.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law14_ymacd_p4_two_destination_semantics() {
+    // P4 hex 0902 0842 (`ymacd r0, r1, r2`), inputs r0(acc)=0.25 r1(X)=0.5
+    // r2(Y)=0.75; silicon (2/2 frames): r0 = 0.375 (= X*Y, acc DISCARDED),
+    // r2 = 0.875 (= Y + X*r0_pre), r1 untouched.
+    let mut pk = ProbeKernel::new("law14_ymacd_p4");
+    let d_old = pk.ld(0x0300); // r0 = 0.25
+    let x = pk.ld(0x0301); // r1 = 0.5
+    let y = pk.ld(0x0302); // r2 = 0.75
+    // The ymacd bridge lowering must model the 2-destination P4 law:
+    // results = [D = X*Y, Y = Y + X*D_pre].
+    let res = pk.push(Op::Mad {
+        mul_a: Operand::Val(x),
+        mul_b: Operand::Val(d_old),
+        addend: Operand::Val(y),
+        sub_prod: false,
+    });
+    let d_new = res[0];
+    pk.st(0x0010, d_new); // st r0, [0010]
+    pk.st(0x0020, x); // st r1, [0020]  (X untouched law)
+    pk.st(0x0030, y); // st r2, [0030]  (the Y side write must land here)
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0300 },
+        w(0.25),
+    );
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0301 },
+        w(0.5),
+    );
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0302 },
+        w(0.75),
+    );
+    interp.step(&k, &mut state).expect("P4 kernel must run");
+
+    assert_eq!(
+        bank1(&state, 0x0020),
+        w(0.5),
+        "P4: rX (r1) must be untouched"
+    );
+    assert_eq!(
+        bank1(&state, 0x0010),
+        w(0.375),
+        "P4: ymacd writes rD = X*Y = 0.375 (the D accumulator is discarded)"
+    );
+    assert_eq!(
+        bank1(&state, 0x0030),
+        w(0.875),
+        "P4: ymacd side-writes rY = Y + X*rD_pre = 0.75 + 0.5*0.25 = 0.875"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Law 16 / P2 + P5: `bic rD, rX, #imm` -> `rD <- imm`, rX shadow, Y untouched.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law16_bic_imm_operand_semantics_p2_p5() {
+    let mut pk = ProbeKernel::new("law16_bic_p2_p5");
+    let r3 = pk.ld(0x0302); // r3 seed (probe P5 sweeps rX here)
+    let pos = pk.push(Op::Bic {
+        x: r3,
+        y: Operand::Imm(w(0.5), ImmWidth::Imm32),
+    })[0]; // bic r4, r3, #0.5      (P5)
+    let neg = pk.push(Op::Bic {
+        x: r3,
+        y: Operand::Imm(w(-0.117_614_745_9), ImmWidth::Imm32),
+    })[0]; // bic r2, r0, #-0.1176147459 (P2)
+    pk.st(0x0010, neg);
+    pk.st(0x0020, pos);
+    pk.st(0x0030, r3);
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    // P2 sweep input: rX = 1*0.5 = 0.5 (nonzero, nonzero, nonzero — andn(x,y)
+    // would produce a value-dependent result; silicon gives the constant imm).
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0302 },
+        w(0.5),
+    );
+    interp.step(&k, &mut state).expect("P2/P5 kernel must run");
+
+    // P2: rD = imm word 9E1BFFFF, constant over the rX sweep.
+    assert_eq!(
+        bank1(&state, 0x0010).to_raw(),
+        0x9E1B_FFFF,
+        "P2: bic rD, rX, #-0.1176147459 -> rD = imm (word 9E1BFFFF), rX-shadow"
+    );
+    // P5: bic r4, r3, #0.5 -> r4 = +0.5 (sign of the imm kept).
+    assert_eq!(
+        bank1(&state, 0x0020),
+        w(0.5),
+        "P5: bic r4, r3, #0.5 -> r4 = +0.5"
+    );
+    assert_eq!(
+        bank1(&state, 0x0030),
+        w(0.5),
+        "P5: the rX/Y-adjacent register r3 must be untouched (single-dest law)"
+    );
+}
+
+#[test]
+fn law16_bic_imm_rule_is_emittable() {
+    // The bridge must let the backend EMIT `bic rD, rX, #imm` (policy "both"):
+    // the port's sign-select idiom depends on it. Today the rule is a plain
+    // map rule whose lowering semantics are not the measured P2/P5 law.
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let k = build_kernel("law16_bic_export", |k| {
+        let inp = k.slot(0x0300);
+        let out = k.slot(0x0010);
+        let v = inp.get();
+        out.set(v.bic(imm32(-0.117_614_745_9)));
+    });
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("bic #imm must be emittable (policy both) after law-16 promotion");
+    let emitted = run_py_pipeline("law16_bic_export", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+    assert!(
+        asm_src.lines().any(|l| l.contains("bic ")),
+        "exported asm must contain the bic mnemonic:\n{asm_src}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Law 15 / P3: a forward `mul|mul` chain may pack into ONE bundle (producer
+// word first; the consumer reads the value the producer wrote in the same
+// bundle). The reverse shape (consumer first, producer's src clobbered) is
+// the probe-7 forbidden form and must never be emitted.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law15_mulmul_forward_chains_packed_in_one_bundle() {
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    // P3 shape: mul r1, r0, r2 | mul r0, r1, r2  (forward chain, r1 in both).
+    let k = build_kernel("law15_mulmul", |k| {
+        let in1 = k.slot(0x0021);
+        let in2 = k.slot(0x0022);
+        let o1 = k.slot(0x0010);
+        let o2 = k.slot(0x0020);
+        let x = in1.get();
+        let z = in2.get();
+        let a = x * z; // producer mul
+        let b = a * z; // consumer mul, reads the producer's value
+        o1.set(a);
+        o2.set(b);
+    });
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export law15 kernel");
+    run_py_pipeline("law15_mulmul", &exported, &isa_path, "auto");
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sched: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("target/e2e/law15_mulmul.sched.json")).unwrap(),
+    )
+    .unwrap();
+
+    let mut packed_forward = false;
+    for bundle in sched["blocks"][0]["bundles"].as_array().unwrap() {
+        let ops = bundle["ops"].as_array().unwrap();
+        let muls: Vec<(usize, &serde_json::Value)> = ops
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o["mnemonic"].as_str() == Some("mul"))
+            .collect();
+        for (i, (_, p)) in muls.iter().enumerate() {
+            for (j, (_, c)) in muls.iter().enumerate().skip(i + 1) {
+                let p_out = p["out_regs"].as_array().unwrap()[0].as_u64().unwrap();
+                let c_in = c["in_regs"].as_array().unwrap();
+                let forward = c_in.iter().any(|r| r.as_u64() == Some(p_out));
+                if forward {
+                    assert!(
+                        i < j,
+                        "law 15: producer mul must precede the consumer in the bundle, got ops {p:?} then {c:?}"
+                    );
+                    packed_forward = true;
+                }
+            }
+        }
+    }
+    assert!(
+        packed_forward,
+        "law 15 (P3): the forward `mul|mul` chain must pack into ONE bundle \
+         (producer first); every scheduled bundle: {}",
+        sched["blocks"][0]["bundles"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// shared pipeline helpers (mirror `tests/end_to_end.rs`)
+// ---------------------------------------------------------------------------
+
+fn load_isa_and_bridge() -> (PathBuf, IsaDoc, BridgeSpec, ValidatedIsa) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let isa_path = root.join("../../asm/isa.json");
+    let bridge_path = root.join("isa_bridge.toml");
+    let isa: IsaDoc =
+        serde_json::from_str(&std::fs::read_to_string(&isa_path).unwrap()).unwrap();
+    let bridge: BridgeSpec =
+        toml::from_str(&std::fs::read_to_string(&bridge_path).unwrap()).unwrap();
+    let validated = validate_bridge(&isa, &bridge).expect("bridge must validate");
+    (isa_path, isa, bridge, validated)
+}
+
+fn run_py_pipeline(
+    name: &str,
+    exported: &bmc_edsl::sched_export::ExportedKernel,
+    isa_path: &Path,
+    sched_mode: &str,
+) -> serde_json::Value {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out_dir = root.join("target/e2e");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let bundle_path = out_dir.join(format!("{name}.bundle.json"));
+    let sched_path = out_dir.join(format!("{name}.sched.json"));
+    let asm_path = out_dir.join(format!("{name}.asm.json"));
+
+    std::fs::write(&bundle_path, serde_json::to_string_pretty(exported).unwrap()).unwrap();
+
+    let venv_py = root.join(".venv/bin/python");
+    let py = if let Ok(env_py) = std::env::var("BMC_EDSL_PYTHON") {
+        PathBuf::from(env_py)
+    } else if venv_py.exists() {
+        venv_py
+    } else {
+        PathBuf::from("python3")
+    };
+
+    let sched_out = Command::new(&py)
+        .arg(root.join("sched/cpsat_sched.py"))
+        .arg("--isa")
+        .arg(isa_path)
+        .arg("--block")
+        .arg(&bundle_path)
+        .arg("--mode")
+        .arg(sched_mode)
+        .arg("--time-limit")
+        .arg("10")
+        .arg("--out")
+        .arg(&sched_path)
+        .output()
+        .expect("run cpsat_sched.py");
+    assert!(
+        sched_out.status.success(),
+        "cpsat_sched.py failed for {name}:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&sched_out.stdout),
+        String::from_utf8_lossy(&sched_out.stderr)
+    );
+
+    let emit_out = Command::new(&py)
+        .arg(root.join("sched/emit_asm.py"))
+        .arg("--schedule")
+        .arg(&sched_path)
+        .arg("--bundle")
+        .arg(&bundle_path)
+        .arg("--out")
+        .arg(&asm_path)
+        .output()
+        .expect("run emit_asm.py");
+    assert!(
+        emit_out.status.success(),
+        "emit_asm.py failed for {name}:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&emit_out.stdout),
+        String::from_utf8_lossy(&emit_out.stderr)
+    );
+
+    serde_json::from_str(&std::fs::read_to_string(&asm_path).unwrap()).unwrap()
+}
