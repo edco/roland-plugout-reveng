@@ -174,6 +174,8 @@ pub struct OpAttrs {
     /// addend families: `mac_p1w*`/`mac_p1wc3`, whose emitted words are
     /// cert-validated on outlets 0x2008/0x200A/0x200B).
     #[serde(default)]
+    pub w_mul_c: bool,
+    #[serde(default)]
     pub bit_op: Option<BitOpDef>,
     #[serde(default)]
     pub bank: Option<u8>,

@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use bmc_edsl::bridge::BridgeSpec;
+use bmc_edsl::bridge::{BridgeAction, BridgeSpec};
 use bmc_edsl::bridge_validate::{IsaDoc, ValidatedIsa, validate_bridge};
 use bmc_edsl::interp::{FlagLatch, HardwareHooks, Interpreter, MachineState};
 use bmc_edsl::ir::{
@@ -568,5 +568,26 @@ fn law17_mac_p1p2_w_multiplies_c_p6() {
         bank1(&state, 0x0010),
         w(0.75),
         "P6 law: rD = X*Y + W*C + Z; the addend reading (1.1875) is refuted"
+    );
+
+    // Bridge wiring: exactly the two register-coefficient `mac_p1p2*` rules
+    // carry `w_mul_c = true` in `isa_bridge.toml`, deserialized into
+    // `OpAttrs::w_mul_c` (the field driving the `lift.rs` flag and the
+    // swapped-flat `(W,C,Z) = (Ct,Zt,Wt)` binding in `sched_export.rs`);
+    // the imm-span cN/wcN variants keep their cert-validated addend
+    // semantics (`Wimm = 0` coincidence, Manager audit 2026-12-16).
+    let (_, _, bridge, _) = load_isa_and_bridge();
+    let mut wmul_true: Vec<&str> = Vec::new();
+    for r in &bridge.rules {
+        if let BridgeAction::Map(m) = &r.action {
+            if m.attrs.w_mul_c {
+                wmul_true.push(r.mnemonic.as_str());
+            }
+        }
+    }
+    assert_eq!(
+        wmul_true,
+        ["mac_p1p2", "mac_p1p2wp2"],
+        "only the register-coefficient mac_p1p2* rules are w_mul_c = true"
     );
 }
