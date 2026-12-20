@@ -829,6 +829,7 @@ def schedule_block_cpsat(
     classes: list[CertifiedClass],
     time_limit_s: float = 10.0,
     num_workers: int | None = None,
+    random_seed: int | None = 101,
     max_cycles: int | None = None,
     strict_no_regression: bool = True,
     warm_start: tuple[dict[int, int], dict[int, int]] | None = None,
@@ -1223,6 +1224,8 @@ def schedule_block_cpsat(
     effective_workers = num_workers if num_workers is not None else _default_num_workers()
     if effective_workers is not None:
         solver.parameters.num_search_workers = effective_workers
+    if random_seed is not None:
+        solver.parameters.random_seed = random_seed
 
     status = solver.Solve(model)
     status_name = solver.StatusName(status)
@@ -1364,6 +1367,7 @@ def schedule_block_rolling(
     max_window_ops: int = 55,
     window_time_s: float = 3.0,
     num_workers: int | None = None,
+    random_seed: int | None = 101,
     max_passes: int = 1,
     sweep: str = "fwd",
     relax_boundary: bool = True,
@@ -1507,6 +1511,7 @@ def schedule_block_rolling(
             classes,
             time_limit_s=window_time_s,
             num_workers=num_workers,
+            random_seed=random_seed,
             max_cycles=win_end - win_start,
             strict_no_regression=True,
             warm_start=(win_orig_cycle, cur_regs),
@@ -1686,6 +1691,7 @@ def schedule_block(
     mode: str = "auto",
     time_limit_s: float = 10.0,
     num_workers: int | None = None,
+    random_seed: int | None = 101,
     max_cycles: int | None = None,
     strict_no_regression: bool = True,
     window_threshold: int = 100,
@@ -1703,6 +1709,7 @@ def schedule_block(
             classes,
             window_time_s=wt,
             num_workers=num_workers,
+            random_seed=random_seed,
             max_passes=max_passes,
             sweep=sweep,
             relax_boundary=relax_boundary,
@@ -1712,6 +1719,7 @@ def schedule_block(
         classes,
         time_limit_s=time_limit_s,
         num_workers=num_workers,
+        random_seed=random_seed,
         max_cycles=max_cycles,
         strict_no_regression=strict_no_regression,
     )
@@ -1733,6 +1741,7 @@ def main() -> int:
     ap.add_argument("--sweep", choices=("fwd", "rev", "alt", "fwd_shift"), default="fwd", help="Sweep direction pattern for Tier 3 rolling passes")
     ap.add_argument("--no-relax-boundary", action="store_true", help="Hard-pin all window live_in/live_out registers instead of relaxing non-spanning boundaries")
     ap.add_argument("--workers", type=int, default=None, help="CP-SAT parallel search workers (default: cpu_count - 2 if >= 4, else OR-Tools default)")
+    ap.add_argument("--seed", type=int, default=101, help="CP-SAT solver random_seed for reproducible schedules (default: 101)")
     ap.add_argument("--max-cycles", type=int, default=None, help="Explicit cycle horizon override")
     ap.add_argument("--allow-regression", action="store_true", help="Do not cap at stock_cycles")
     args = ap.parse_args()
@@ -1749,6 +1758,7 @@ def main() -> int:
                 mode=args.mode,
                 time_limit_s=args.time_limit,
                 num_workers=args.workers,
+                random_seed=args.seed,
                 max_cycles=args.max_cycles,
                 strict_no_regression=not args.allow_regression,
                 window_time_s=args.window_time,
@@ -1768,6 +1778,7 @@ def main() -> int:
             mode=args.mode,
             time_limit_s=args.time_limit,
             num_workers=args.workers,
+            random_seed=args.seed,
             max_cycles=args.max_cycles,
             strict_no_regression=not args.allow_regression,
             window_time_s=args.window_time,
