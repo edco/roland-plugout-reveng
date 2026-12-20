@@ -730,7 +730,7 @@ def _inorder_schedule_block(
         return _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, "FEASIBLE")
 
     # Try bounded-lookahead VLIW packing (pairs stereo A/B lanes) before falling back to tighter bounds.
-    for cap, la, bud in ((8, 24, 8), (8, 16, 8), (8, 16, 7), (6, 12, 8), (4, 8, 8), (4, 1, 8), (2, 1, 8), (1, 1, 8)):
+    for cap, la, bud in ((8, 24, 8), (8, 16, 8), (8, 8, 8), (8, 16, 7), (6, 12, 8), (4, 8, 8), (4, 1, 8), (2, 1, 8), (1, 1, 8)):
         res = _pack_pass(cap, la, bud)
         if res is not None:
             return res
