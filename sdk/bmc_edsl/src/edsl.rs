@@ -592,7 +592,9 @@ struct ExprNode {
 enum Expr {
     Imm(DspWord, ImmWidth),
     Poked(PokedId),
+    #[allow(dead_code)]
     BlockParam(BlockId, u16),
+    #[allow(dead_code)]
     StmtOut(usize, usize, u8),
     Barrier(Sig),
     Neg(Sig),
@@ -620,6 +622,7 @@ enum Expr {
 enum StmtOp {
     LoadDirect(MemRef),
     StoreDirect(MemRef, Sig),
+    #[allow(dead_code)]
     LoadIndexed(MemBank, HReg, u8),
     SetHReg(HReg, Sig),
     TapRequest(Sig, HReg, TapWidth),

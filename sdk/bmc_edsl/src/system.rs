@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::ir::{
     CoreKind, Kernel, MemAddr, MemBank, MemRef, Op, PokedDecl, PokedId, RingShift, SlotRole,

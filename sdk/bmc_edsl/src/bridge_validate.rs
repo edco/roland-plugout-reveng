@@ -4,7 +4,7 @@ use serde_json::Value as JsonValue;
 
 use crate::bridge::{
     BridgeAction, BridgeSpec, CmpBound, InputBind, LoweringPolicy, OpKind, OutputBind,
-    VariantRule, VariantSelector, parse_bank, parse_hreg,
+    VariantSelector, parse_bank, parse_hreg,
 };
 
 // =============================================================================
