@@ -265,6 +265,14 @@ def format_unit_tokens(
     if mnem == "ph_clamp" and in_neg:
         in_neg[0] = True
 
+    # Law 16 (live-verified DSP5): `bic rD, rX, #imm` ignores `rX` on silicon
+    # (`rD <- +-imm`), and `rX >= r4` sets bit 8 (`0x0100`), colliding with `f5`/`f7`
+    # in `isa.json` and silently turning `bic` into a different opcode (e.g.
+    # `k1458_fx` `ca_cb_gate` became `f7 r2, r0`). Pin `rX = r1` (matches stock).
+    if mnem == "bic" and "Y" in imms_by_field and in_regs:
+        in_regs[0] = 1
+        in_neg[0] = False
+
     # For `mac_p1p2` (`shows = [D, X, Y, Z, C, W]`), `visit_inputs` supplies `[X, Y, W, C, Z]`
     # (and only `Z` supports a negated register, never `C`). Reorder into `shows` order and
     # keep any negation on `Z`.

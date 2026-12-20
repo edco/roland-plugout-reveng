@@ -13076,9 +13076,9 @@
       "$doc": "2026-10-20 review: layout from spec 12 (was AAAA). Re-assembles 1 of 1 corpus instances (was 0)."
     },
     "0x2D8": {
-      "layout": "AAB",
+      "layout": "AABC",
       "status": "measured",
-      "$doc": "2026-10-20 review: layout from spec 12 (was AAA). Reassembles 40 of 40 corpus instances (was 0)."
+      "$doc": "2026-12-21 silicon-verified DSP5: ROM law layout is AABC (4 unit words, not AAB). Using AAB shifted ImmStream by +1 word (e.g. k1458_fx B[131] `sum8|mul|bic` read word 5..6 as bic imm)."
     },
     "0x2E0": {
       "layout": "AABTRC",

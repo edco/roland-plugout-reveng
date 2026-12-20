@@ -40,10 +40,14 @@ sub_prod = false
 [[rules]]
 family = "alu_a"
 mnemonic = "ymacd"
-# Law 14 (probe P4 hex `0902 0842`, DSP5, 2/2 frames, `mc-1r1/tools/probe_r3_outgain.py`):
-# 2-destination op — rD <- X*Y (the D accumulator is DISCARDED, unlike `mad`) and
-# side-writes rY <- rY + X*rD_pre; rX untouched. Measured r0=0.25,r1=0.5,r2=0.75
-# -> r0 = 0.375, r2 = 0.875, r1 = 0.5.
+# Law 14 (CORRECTED 2026-12-21, live-verified 3/3 on DSP5):
+# Single-dest op — rD <- rY + rD * rX; rX and rY are untouched.
+# Measured:
+#   (D=0.125, X=0.5, Y=0.375) -> D=+0.4375, X=+0.5, Y=+0.375
+#   (D=0.25,  X=0.5, Y=0.125) -> D=+0.25,   X=+0.5, Y=+0.125
+#   (D=0.0,   X=0.5, Y=0.375) -> D=+0.375,  X=+0.5, Y=+0.375
+# NOTE: `outputs` still lists 2 entries to match Op::Ymacd arity in bridge.rs
+# until Op::Ymacd is updated to 1 output.
 policy = "both"
 [rules.action]
 kind = "map"
@@ -827,6 +831,8 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1w2"
+# Live-verified DSP5 (2026-12-21, 3/3 seeds): mac_p1w2 computes W - X*Y (neg_p1 = true).
+# Measured: (X=0.5,Y=0.375,W=0.0)->-0.1875; (0.5,0.375,0.75)->+0.5625; (0.25,0.375,0.75)->+0.65625.
 [rules.action]
 kind = "map"
 op = "mac"
