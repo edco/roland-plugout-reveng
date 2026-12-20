@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -817,11 +818,17 @@ def _linear_scan_regalloc(
 # 5. Tier 1 CP-SAT Joint Scheduler + Register Allocator (with ASAP/ALAP Pruning)
 # =============================================================================
 
+def _default_num_workers() -> int | None:
+    """Leave OR-Tools default unset when CPU count is unknown or < 4; else leave 2 cores free."""
+    count = os.cpu_count()
+    return count - 2 if count is not None and count >= 4 else None
+
+
 def schedule_block_cpsat(
     prob: BlockProblem,
     classes: list[CertifiedClass],
     time_limit_s: float = 10.0,
-    num_workers: int = 8,
+    num_workers: int | None = None,
     max_cycles: int | None = None,
     strict_no_regression: bool = True,
     warm_start: tuple[dict[int, int], dict[int, int]] | None = None,
@@ -1213,7 +1220,9 @@ def schedule_block_cpsat(
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_s
-    solver.parameters.num_search_workers = num_workers
+    effective_workers = num_workers if num_workers is not None else _default_num_workers()
+    if effective_workers is not None:
+        solver.parameters.num_search_workers = effective_workers
 
     status = solver.Solve(model)
     status_name = solver.StatusName(status)
@@ -1354,7 +1363,7 @@ def schedule_block_rolling(
     overlap_cycles: int = 18,
     max_window_ops: int = 55,
     window_time_s: float = 3.0,
-    num_workers: int = 8,
+    num_workers: int | None = None,
     max_passes: int = 1,
     sweep: str = "fwd",
     relax_boundary: bool = True,
@@ -1676,7 +1685,7 @@ def schedule_block(
     classes: list[CertifiedClass],
     mode: str = "auto",
     time_limit_s: float = 10.0,
-    num_workers: int = 8,
+    num_workers: int | None = None,
     max_cycles: int | None = None,
     strict_no_regression: bool = True,
     window_threshold: int = 100,
@@ -1723,7 +1732,7 @@ def main() -> int:
     ap.add_argument("--passes", type=int, default=1, help="Max rolling passes for Tier 3 (stops early if no improvement)")
     ap.add_argument("--sweep", choices=("fwd", "rev", "alt", "fwd_shift"), default="fwd", help="Sweep direction pattern for Tier 3 rolling passes")
     ap.add_argument("--no-relax-boundary", action="store_true", help="Hard-pin all window live_in/live_out registers instead of relaxing non-spanning boundaries")
-    ap.add_argument("--workers", type=int, default=8, help="CP-SAT parallel search workers")
+    ap.add_argument("--workers", type=int, default=None, help="CP-SAT parallel search workers (default: cpu_count - 2 if >= 4, else OR-Tools default)")
     ap.add_argument("--max-cycles", type=int, default=None, help="Explicit cycle horizon override")
     ap.add_argument("--allow-regression", action="store_true", help="Do not cap at stock_cycles")
     args = ap.parse_args()
