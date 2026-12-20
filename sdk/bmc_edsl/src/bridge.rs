@@ -335,10 +335,9 @@ impl OpKind {
             | Self::Bic | Self::PhAdd | Self::PhSub => {
                 OpSig { inputs: Some(2), outputs: 1, takes_ref_slot: None }
             }
-            Self::Add3 | Self::Mad => {
+            Self::Add3 | Self::Mad | Self::Ymacd => {
                 OpSig { inputs: Some(3), outputs: 1, takes_ref_slot: None }
             }
-            Self::Ymacd => OpSig { inputs: Some(3), outputs: 2, takes_ref_slot: None },
             Self::Newton | Self::Newton1 => {
                 OpSig { inputs: Some(3), outputs: 3, takes_ref_slot: None }
             }

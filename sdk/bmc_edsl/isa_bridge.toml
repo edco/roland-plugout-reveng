@@ -46,15 +46,13 @@ mnemonic = "ymacd"
 #   (D=0.125, X=0.5, Y=0.375) -> D=+0.4375, X=+0.5, Y=+0.375
 #   (D=0.25,  X=0.5, Y=0.125) -> D=+0.25,   X=+0.5, Y=+0.125
 #   (D=0.0,   X=0.5, Y=0.375) -> D=+0.375,  X=+0.5, Y=+0.375
-# NOTE: `outputs` still lists 2 entries to match Op::Ymacd arity in bridge.rs
-# until Op::Ymacd is updated to 1 output.
 policy = "both"
 [rules.action]
 kind = "map"
 op = "ymacd"
 imm_width = "Imm32"
 inputs = [{ from = "field", name = "X" }, { from = "dest_read", field = "D" }, { from = "field", name = "Y" }]
-outputs = [{ to = "field", name = "D" }, { to = "operand_write", name = "Y" }]
+outputs = [{ to = "field", name = "D" }]
 
 [[rules]]
 family = "alu_a"

@@ -249,10 +249,10 @@ def format_unit_tokens(
         and len(in_regs) == 1
     )
 
-    # `ymacd rD, rX, rY` is the law-14 2-destination op (probe P4 `0902 0842`,
-    # DSP5 2/2 frames): rD <- X*Y (accumulator discarded), side-write
-    # rY <- rY + X*rD_pre; rX untouched. The `dest_read(D)` operand shares
-    # rD's register (RMW pair), so it is the in_regs entry equal to `out_regs[0]`.
+    # `ymacd rD, rX, rY` is the corrected law-14 single-destination op
+    # (live-verified 3/3 on DSP5): `rD <- rY + rD * rX`; `rX` and `rY` untouched.
+    # The `dest_read(D)` operand shares rD's register (RMW pair), so it is dropped
+    # from the emitted operand list.
     if mnem == "ymacd" and out_regs:
         if len(in_regs) == 3:
             # visit_inputs order for Op::Ymacd { x, y, d } is [x, y, d]; drop D.

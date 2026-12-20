@@ -285,11 +285,9 @@ pub enum Op {
         addend: Operand,
         sub_prod: bool,
     },
-    /// `ymacd`: 2-destination MAC (probe P4 `0902 0842`, law 14 in
-    /// `mc-1r1/docs/AUDIO_AND_DSP.md`): results `[rD, rY] = [X*Y, rY + X*rD_pre]`
-    /// — the `rD` accumulator is *discarded* (unlike `mad`) and the `rY`
-    /// register receives the accumulate side-write (`rD_pre` = D's
-    /// pre-instruction value). `rX` is untouched.
+    /// `ymacd rD, rX, rY`: single-destination MAC (corrected law 14,
+    /// live-verified 3/3 on DSP5): `rD <- rY + rD * rX`; `rX` and `rY` are
+    /// untouched.
     Ymacd {
         x: Operand,
         y: Operand,
@@ -461,7 +459,7 @@ impl Op {
             | Self::SetFlags { .. }
             | Self::Nop => 0,
 
-            Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) | Self::Ymacd { .. } => 2,
+            Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) => 2,
 
             Self::Newton { .. }
             | Self::Newton1 { .. }

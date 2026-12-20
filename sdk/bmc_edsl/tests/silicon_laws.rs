@@ -199,39 +199,35 @@ fn bank1(mem: &MachineState, offset: u16) -> DspWord {
 }
 
 // ---------------------------------------------------------------------------
-// Law 14 / P4: `ymacd` is a 2-destination op (accumulator discarded in D,
-// product accumulated into Y). The current bridge lowers it to `mad`
-// (`D <- Y + X*D`), which reproduces neither measured register.
+// Law 14 (corrected 2026-12-21, live-verified 3/3 on DSP5): `ymacd rD, rX, rY`
+// is a single-destination op computing `rD <- rY + rD * rX`; `rX` and `rY` are
+// untouched.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn law14_ymacd_p4_two_destination_semantics() {
-    // P4 hex 0902 0842 (`ymacd r0, r1, r2`), inputs r0(acc)=0.25 r1(X)=0.5
-    // r2(Y)=0.75; silicon (2/2 frames): r0 = 0.375 (= X*Y, acc DISCARDED),
-    // r2 = 0.875 (= Y + X*r0_pre), r1 untouched.
-    let mut pk = ProbeKernel::new("law14_ymacd_p4");
-    let d_old = pk.ld(0x0300); // r0 = 0.25
-    let x = pk.ld(0x0301); // r1 = 0.5
-    let y = pk.ld(0x0302); // r2 = 0.75
-    // The ymacd bridge lowering models the 2-destination P4 law:
-    // results = [D = X*Y, Y = Y + X*D_pre].
+fn law14_ymacd_single_destination_semantics() {
+    // Live-verified DSP5: (D=0.125, X=0.5, Y=0.375) -> D=+0.4375, X=+0.5, Y=+0.375.
+    let mut pk = ProbeKernel::new("law14_ymacd");
+    let d_old = pk.ld(0x0300); // rD = 0.125
+    let x = pk.ld(0x0301); // rX = 0.5
+    let y = pk.ld(0x0302); // rY = 0.375
     let res = pk.push(Op::Ymacd {
         x: Operand::Val(x),
         y: Operand::Val(y),
         d: Operand::Val(d_old),
     });
+    assert_eq!(res.len(), 1, "ymacd has 1 output (rD)");
     let d_new = res[0];
-    let y_new = res[1];
-    pk.st(0x0010, d_new); // st r0, [0010]
-    pk.st(0x0020, x); // st r1, [0020]  (X untouched law)
-    pk.st(0x0030, y_new); // st r2, [0030]  (the Y side write must land here)
+    pk.st(0x0010, d_new); // st rD, [0010]
+    pk.st(0x0020, x); // st rX, [0020]  (X untouched)
+    pk.st(0x0030, y); // st rY, [0030]  (Y untouched)
     let k = pk.finish();
 
     let interp = Interpreter::new(McHooks);
     let mut state = MachineState::new(0x0800, 0);
     state.write_mem(
         MemAddr { bank: MemBank::Bank1, offset: 0x0300 },
-        w(0.25),
+        w(0.125),
     );
     state.write_mem(
         MemAddr { bank: MemBank::Bank1, offset: 0x0301 },
@@ -239,29 +235,28 @@ fn law14_ymacd_p4_two_destination_semantics() {
     );
     state.write_mem(
         MemAddr { bank: MemBank::Bank1, offset: 0x0302 },
-        w(0.75),
+        w(0.375),
     );
-    interp.step(&k, &mut state).expect("P4 kernel must run");
+    interp.step(&k, &mut state).expect("ymacd kernel must run");
 
+    assert_eq!(
+        bank1(&state, 0x0010),
+        w(0.4375),
+        "law 14: ymacd writes rD = Y + D*X = 0.375 + 0.125*0.5 = 0.4375"
+    );
     assert_eq!(
         bank1(&state, 0x0020),
         w(0.5),
-        "P4: rX (r1) must be untouched"
-    );
-    assert_eq!(
-        bank1(&state, 0x0010),
-        w(0.375),
-        "P4: ymacd writes rD = X*Y = 0.375 (the D accumulator is discarded)"
+        "law 14: rX must be untouched"
     );
     assert_eq!(
         bank1(&state, 0x0030),
-        w(0.875),
-        "P4: ymacd side-writes rY = Y + X*rD_pre = 0.75 + 0.5*0.25 = 0.875"
+        w(0.375),
+        "law 14: rY must be untouched"
     );
 
     // Emission path: the bridge rule must emit the real `ymacd rD, rX, rY`
-    // mnemonic (not a `mad`/`mac` stand-in), with the Y side write bound to rY's
-    // register (OperandWrite RMW pair).
+    // mnemonic (not a `mad`/`mac` stand-in).
     let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
     let exported = export_kernel_bundle(
         &k,
@@ -271,8 +266,8 @@ fn law14_ymacd_p4_two_destination_semantics() {
         &ExportConfig::default(),
         &BTreeMap::new(),
     )
-    .expect("export P4 ymacd kernel");
-    let emitted = run_py_pipeline("law14_ymacd_p4", &exported, &isa_path, "auto");
+    .expect("export ymacd kernel");
+    let emitted = run_py_pipeline("law14_ymacd", &exported, &isa_path, "auto");
     let asm_src = emitted["asm"].as_str().unwrap();
     let ymacd_line = asm_src
         .lines()

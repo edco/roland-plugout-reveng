@@ -13111,9 +13111,9 @@
       "$doc": "2026-10-20 review: layout from spec 12 (was AABT). Reassembles 3 of 5 corpus instances (was 0)."
     },
     "0x318": {
-      "layout": "AB",
+      "layout": "ABCC",
       "status": "measured",
-      "$doc": "2026-10-20 review: body_lengths removed. The list was a filter that rejected the instruction sizes of the SYSTEM-1 corpus (body 8 for 0x160); the layout alone now tells the classes apart."
+      "$doc": "2026-12-21 silicon-verified DSP5: ROM law layout is ABCC (4 unit words, not AB). AB shifted ImmStream by +2 words."
     },
     "0x320": {
       "layout": "ABCTR",
@@ -14405,9 +14405,9 @@
       }
     },
     "0x590": {
-      "layout": "AABC",
+      "layout": "AABCC",
       "status": "measured",
-      "$doc": "2026-10-20 review: layout from spec 12 (was AAAC). Reassembles 12 of 12 corpus instances (was 0)."
+      "$doc": "2026-12-21 silicon-verified DSP5: ROM law layout is AABCC (5 unit words, not AABC). AABC shifted ImmStream by +1 word."
     },
     "0x592": {
       "layout": "AABCCT",

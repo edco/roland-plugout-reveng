@@ -324,15 +324,13 @@ impl<H: HardwareHooks> Interpreter<H> {
                 set1!(pack_q64(sum));
             }
             Op::Ymacd { x, y, d } => {
-                // Law 14 (probe P4 `0902 0842` on DSP5, 2/2 frames): results are
-                // `[rD, rY] = [X*Y, rY + X*rD_pre]`: the D accumulator is discarded
-                // (rD = X*Y, NOT D + X*Y) and the Y register receives the side-write.
+                // Law 14 (corrected 2026-12-21, live-verified 3/3 on DSP5):
+                // single-destination op `rD <- rY + rD * rX`; `rX` and `rY` untouched.
                 let xv = self.eval_operand(*x, kernel, state, vals)?;
                 let yv = self.eval_operand(*y, kernel, state, vals)?;
                 let dv = self.eval_operand(*d, kernel, state, vals)?;
-                let prod = pack_q64(product_q64(xv, yv));
-                let acc = pack_q64(yv.to_q64() + product_q64(xv, dv));
-                set2!([prod, acc]);
+                let acc = pack_q64(yv.to_q64() + product_q64(dv, xv));
+                set1!(acc);
             }
             Op::Newton { d, d1, y } => {
                 let dv = vals[d.0 as usize];

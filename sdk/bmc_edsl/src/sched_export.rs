@@ -385,10 +385,9 @@ fn legalize_block(
             Op::Mad { mul_b: Operand::Val(v), .. } if !allow_mad_on_mac => {
                 copy_if_shared(v, &mut new_insts);
             }
-            Op::Ymacd { y: Operand::Val(yv), d: Operand::Val(dv), .. } => {
-                // Law 14 (probe P4): `ymacd` writes back BOTH `rD` (dest-read RMW)
-                // and `rY` (`OperandWrite`) — shared input values need private copies.
-                copy_if_shared(yv, &mut new_insts);
+            Op::Ymacd { d: Operand::Val(dv), .. } => {
+                // Law 14 (corrected 2026-12-21, DSP5): single-dest `rD <- rY + rD * rX`;
+                // only `rD` is RMW-written (`rX` and `rY` are untouched).
                 copy_if_shared(dv, &mut new_insts);
             }
             _ => {}
