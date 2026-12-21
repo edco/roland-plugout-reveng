@@ -4,7 +4,7 @@ use std::ops::{Add, Mul, Neg, Sub};
 use crate::ir::{
     BitOp, Block, BlockId, CallTarget, CondCode, CondPred, CoreKind, FlagGroup, HReg, Inst,
     InstId, JumpTarget, Kernel, MacTerm, MemAddr, MemBank, MemRef, Op, Operand, PokedDecl,
-    PokedId, RingShift, SlotRole, SymSlotDecl, SymSlotId, TapWidth, Terminator, ValueId,
+    PokedId, RegAbi, RingShift, SlotRole, SymSlotDecl, SymSlotId, TapWidth, Terminator, ValueId,
 };
 use crate::numfmt::{DspWord, ImmWidth};
 
@@ -51,6 +51,29 @@ pub fn build_kernel(name: &str, f: impl FnOnce(&mut KernelBuilder)) -> Kernel {
     let _guard = CtxGuard;
     let mut kb = KernelBuilder;
     f(&mut kb);
+    let state = CTX.with(|cell| cell.borrow_mut().take().unwrap());
+    Lowerer::new(state).lower()
+}
+
+/// Build a register-passed subroutine `Kernel` whose entry block parameters are bound to `abi.inputs`.
+pub fn build_reg_sub_kernel(
+    name: &str,
+    abi: RegAbi,
+    f: impl FnOnce(&mut KernelBuilder, &[Sig]),
+) -> Kernel {
+    let mut state = BuilderState::new(name);
+    let mut param_sigs = Vec::with_capacity(abi.inputs.len());
+    for _ in &abi.inputs {
+        param_sigs.push(state.add_block_param(BlockId(0)));
+    }
+    state.reg_abi = Some(abi);
+    CTX.with(|cell| {
+        assert!(cell.borrow().is_none(), "nested `build_kernel` calls are not supported");
+        *cell.borrow_mut() = Some(state);
+    });
+    let _guard = CtxGuard;
+    let mut kb = KernelBuilder;
+    f(&mut kb, &param_sigs);
     let state = CTX.with(|cell| cell.borrow_mut().take().unwrap());
     Lowerer::new(state).lower()
 }
@@ -109,10 +132,11 @@ impl BiquadState {
 
 pub mod prelude {
     pub use super::{
-        BiquadCoeffs, BiquadState, Cond, IntoSig, KernelBuilder, MacArg, Poked, Ring, Sig, Slot,
-        Sub1, Sub2, SubRef, build_kernel, imm16, imm24, imm32, mac, mac_half, select, word,
+        BiquadCoeffs, BiquadState, Cond, IntoSig, KernelBuilder, MacArg, Poked, RegSub, RegSub1,
+        RegSub2, Ring, Sig, Slot, Sub1, Sub2, SubRef, build_kernel, imm16, imm24, imm32, mac,
+        mac_half, select, word,
     };
-    pub use crate::ir::{CallTarget, CondCode, FlagGroup, HReg, Kernel, MemBank};
+    pub use crate::ir::{CallTarget, CondCode, FlagGroup, HReg, Kernel, MemBank, RegAbi};
     pub use crate::numfmt::{DspWord, ImmWidth};
     pub use crate::program::{Program, SubPlacement};
 }
@@ -210,6 +234,42 @@ impl Sub2 {
     pub(crate) fn new(target: CallTarget, arg0: MemRef, arg1: MemRef, ret0: MemRef) -> Self {
         Self { target, arg0, arg1, ret0 }
     }
+}
+
+/// Handle to a register-passed subroutine (`r0..r7` inputs/outputs + exact callee clobber tracking).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RegSub {
+    pub(crate) target: CallTarget,
+    pub(crate) abi: RegAbi,
+    pub(crate) clobbers: Option<Vec<u8>>,
+}
+
+impl RegSub {
+    pub(crate) fn new(target: CallTarget, abi: RegAbi, clobbers: Option<Vec<u8>>) -> Self {
+        Self { target, abi, clobbers }
+    }
+
+    pub fn abi(&self) -> &RegAbi {
+        &self.abi
+    }
+}
+
+/// Handle to a 1-arg -> 1-ret register-passed subroutine (default `r0 -> r0`).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RegSub1(RegSub);
+
+impl RegSub1 {
+    pub(crate) fn from_reg_sub(s: RegSub) -> Self { Self(s) }
+    pub fn as_reg_sub(&self) -> &RegSub { &self.0 }
+}
+
+/// Handle to a 2-arg -> 1-ret register-passed subroutine (default `r0, r1 -> r0`).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RegSub2(RegSub);
+
+impl RegSub2 {
+    pub(crate) fn from_reg_sub(s: RegSub) -> Self { Self(s) }
+    pub fn as_reg_sub(&self) -> &RegSub { &self.0 }
 }
 
 /// Term argument for explicit `mac` / `mac_half` escape hatches.
@@ -636,41 +696,135 @@ impl KernelBuilder {
 
     /// Call a void subroutine (`call 0xNNNN`, 1-bundle delay slot inserted automatically).
     pub fn call(&mut self, sub: &SubRef) {
-        with_ctx(|c| c.stmt_void(None, StmtOp::Call(sub.0.clone())));
+        with_ctx(|c| c.stmt_void(None, StmtOp::Call(sub.0.clone(), Vec::new(), Vec::new(), Vec::new(), None)));
     }
 
     /// Predicated call to a void subroutine (`call 0xNNNN | cond ...`).
     pub fn call_if(&mut self, cond: Cond, sub: &SubRef) {
-        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Call(sub.0.clone())));
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Call(sub.0.clone(), Vec::new(), Vec::new(), Vec::new(), None)));
     }
 
     /// Fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
     /// When `cond` is true, calls `on_true`; when false, calls `on_false`.
     pub fn call_if_else(&mut self, cond: Cond, on_true: &SubRef, on_false: &SubRef) {
         with_ctx(|c| {
-            c.stmt_void(None, StmtOp::CallIfElse(cond.0, on_true.0.clone(), on_false.0.clone()));
+            c.stmt_void(
+                None,
+                StmtOp::CallIfElse(
+                    cond.0,
+                    on_true.0.clone(),
+                    on_false.0.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                ),
+            );
         });
     }
 
-    /// Call a 1-arg -> 1-ret subroutine (compiler-managed call-frame transfer).
+    /// Call a 1-arg -> 1-ret subroutine (compiler-managed Bank-1 call-frame transfer).
     pub fn call1(&mut self, sub: &Sub1, arg0: impl IntoSig) -> Sig {
         let a0 = arg0.into_sig();
         with_ctx(|c| {
             c.stmt_void(None, StmtOp::StoreDirect(sub.arg0, a0));
-            c.stmt_void(None, StmtOp::Call(sub.target.clone()));
+            c.stmt_void(None, StmtOp::Call(sub.target.clone(), Vec::new(), Vec::new(), Vec::new(), None));
             c.stmt_multi(StmtOp::LoadDirect(sub.ret0), 1)[0]
         })
     }
 
-    /// Call a 2-arg -> 1-ret subroutine (compiler-managed call-frame transfer).
+    /// Call a 2-arg -> 1-ret subroutine (compiler-managed Bank-1 call-frame transfer).
     pub fn call2(&mut self, sub: &Sub2, arg0: impl IntoSig, arg1: impl IntoSig) -> Sig {
         let a0 = arg0.into_sig();
         let a1 = arg1.into_sig();
         with_ctx(|c| {
             c.stmt_void(None, StmtOp::StoreDirect(sub.arg0, a0));
             c.stmt_void(None, StmtOp::StoreDirect(sub.arg1, a1));
-            c.stmt_void(None, StmtOp::Call(sub.target.clone()));
+            c.stmt_void(None, StmtOp::Call(sub.target.clone(), Vec::new(), Vec::new(), Vec::new(), None));
             c.stmt_multi(StmtOp::LoadDirect(sub.ret0), 1)[0]
+        })
+    }
+
+    /// Call a 1-arg -> 1-ret register-passed subroutine directly in `r0 -> r0` (zero Bank-1 spills).
+    pub fn call_reg1(&mut self, sub: &RegSub1, arg0: impl IntoSig) -> Sig {
+        let a0 = arg0.into_sig();
+        self.call_reg(&sub.0, &[a0])[0]
+    }
+
+    /// Call a 2-arg -> 1-ret register-passed subroutine directly in `r0, r1 -> r0` (zero Bank-1 spills).
+    pub fn call_reg2(&mut self, sub: &RegSub2, arg0: impl IntoSig, arg1: impl IntoSig) -> Sig {
+        let a0 = arg0.into_sig();
+        let a1 = arg1.into_sig();
+        self.call_reg(&sub.0, &[a0, a1])[0]
+    }
+
+    /// Call a general register-passed subroutine directly via its `RegAbi`.
+    pub fn call_reg(&mut self, sub: &RegSub, args: &[Sig]) -> Vec<Sig> {
+        assert_eq!(
+            args.len(),
+            sub.abi.inputs.len(),
+            "call_reg expected {} arg(s), got {}",
+            sub.abi.inputs.len(),
+            args.len()
+        );
+        let n_out = sub.abi.outputs.len() as u8;
+        with_ctx(|c| {
+            c.stmt_multi(
+                StmtOp::Call(
+                    sub.target.clone(),
+                    args.to_vec(),
+                    sub.abi.inputs.clone(),
+                    sub.abi.outputs.clone(),
+                    sub.clobbers.clone(),
+                ),
+                n_out,
+            )
+        })
+    }
+
+    /// Fused single-bundle two-way call (`3b06`) between two register-passed subroutines
+    /// sharing the same input/output register ABI (matches stock `seg 3 @1093`).
+    pub fn call_reg_if_else(
+        &mut self,
+        cond: Cond,
+        on_true: &RegSub,
+        on_false: &RegSub,
+        args: &[Sig],
+    ) -> Vec<Sig> {
+        assert_eq!(
+            on_true.abi.inputs, on_false.abi.inputs,
+            "call_reg_if_else requires both targets to share identical input registers"
+        );
+        assert_eq!(
+            on_true.abi.outputs, on_false.abi.outputs,
+            "call_reg_if_else requires both targets to share identical output registers"
+        );
+        assert_eq!(args.len(), on_true.abi.inputs.len());
+        let combined_clobbers = match (&on_true.clobbers, &on_false.clobbers) {
+            (Some(a), Some(b)) => {
+                let mut v = a.clone();
+                for &r in b {
+                    if !v.contains(&r) { v.push(r); }
+                }
+                v.sort();
+                Some(v)
+            }
+            _ => None,
+        };
+        let n_out = on_true.abi.outputs.len() as u8;
+        with_ctx(|c| {
+            c.stmt_multi(
+                StmtOp::CallIfElse(
+                    cond.0,
+                    on_true.target.clone(),
+                    on_false.target.clone(),
+                    args.to_vec(),
+                    on_true.abi.inputs.clone(),
+                    on_true.abi.outputs.clone(),
+                    combined_clobbers,
+                ),
+                n_out,
+            )
         })
     }
 
@@ -684,14 +838,26 @@ impl KernelBuilder {
         with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::TailCall(sub.0.clone())));
     }
 
-    /// Unconditional return from subroutine (`ret`, `0x00f8`).
+    /// Unconditional return from void subroutine (`ret`, `0x00f8`).
     pub fn ret(&mut self) {
-        with_ctx(|c| c.stmt_void(None, StmtOp::Ret));
+        with_ctx(|c| c.stmt_void(None, StmtOp::Ret(Vec::new(), Vec::new())));
     }
 
-    /// Predicated early return from subroutine (`ret | cond ...`).
+    /// Predicated early return from void subroutine (`ret | cond ...`).
     pub fn return_if(&mut self, cond: Cond) {
-        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Ret));
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Ret(Vec::new(), Vec::new())));
+    }
+
+    /// Return register-passed values pinned to `ret_regs`.
+    pub fn ret_vals(&mut self, values: &[Sig], ret_regs: &[u8]) {
+        assert_eq!(values.len(), ret_regs.len());
+        with_ctx(|c| c.stmt_void(None, StmtOp::Ret(values.to_vec(), ret_regs.to_vec())));
+    }
+
+    /// Predicated early return of register-passed values pinned to `ret_regs`.
+    pub fn return_vals_if(&mut self, cond: Cond, values: &[Sig], ret_regs: &[u8]) {
+        assert_eq!(values.len(), ret_regs.len());
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Ret(values.to_vec(), ret_regs.to_vec())));
     }
 
     /// Structured multi-way dispatch over `selector == case_val` calling the matching subroutine.
@@ -856,10 +1022,10 @@ enum StmtOp {
     SqrtSplit(Sig),
     ExpSplit(Sig),
     Log2Split(Sig),
-    Call(CallTarget),
-    CallIfElse(CondPred, CallTarget, CallTarget),
+    Call(CallTarget, Vec<Sig>, Vec<u8>, Vec<u8>, Option<Vec<u8>>),
+    CallIfElse(CondPred, CallTarget, CallTarget, Vec<Sig>, Vec<u8>, Vec<u8>, Option<Vec<u8>>),
     TailCall(CallTarget),
-    Ret,
+    Ret(Vec<Sig>, Vec<u8>),
     Opaque(String, Vec<u16>, Vec<Sig>),
 }
 
@@ -891,6 +1057,7 @@ struct BuilderState {
     sym_slots: Vec<SymSlotDecl>,
     poked_imms: Vec<PokedDecl>,
     ring_shifts: Vec<RingShift>,
+    reg_abi: Option<RegAbi>,
 }
 
 impl BuilderState {
@@ -909,6 +1076,7 @@ impl BuilderState {
             sym_slots: Vec::new(),
             poked_imms: Vec::new(),
             ring_shifts: Vec::new(),
+            reg_abi: None,
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
@@ -1060,6 +1228,7 @@ impl Lowerer {
             poked_imms: self.st.poked_imms,
             ring_shifts: self.st.ring_shifts,
             num_values: self.next_val,
+            reg_abi: self.st.reg_abi,
         };
         kernel.validate().expect("eDSL lowering produced invalid BMC-IR");
         kernel
@@ -1107,14 +1276,14 @@ impl Lowerer {
                     StmtOp::Cmp(x, y) | StmtOp::DivSeed(x, y) => { mark(b, *x); mark(b, *y); }
                     StmtOp::Newton(d, d1, y) => { mark(b, *d); mark(b, *d1); mark(b, *y); }
                     StmtOp::Opaque(_, _, xs) => for &x in xs { mark(b, x); },
+                    StmtOp::Call(_, xs, ..)
+                    | StmtOp::CallIfElse(_, _, _, xs, ..)
+                    | StmtOp::Ret(xs, _) => for &x in xs { mark(b, x); },
                     StmtOp::LoadDirect(_)
                     | StmtOp::LoadIndexed(..)
                     | StmtOp::ReadF5(_)
                     | StmtOp::SetFlags(_)
-                    | StmtOp::Call(_)
-                    | StmtOp::CallIfElse(..)
-                    | StmtOp::TailCall(_)
-                    | StmtOp::Ret => {}
+                    | StmtOp::TailCall(_) => {}
                 }
             }
             if let EdslTerm::Jump(_, args) = &blk.term {
@@ -1157,14 +1326,26 @@ impl Lowerer {
             StmtOp::SqrtSplit(x) => { let x = *x; Op::SqrtSplit(self.lower_val(x)) }
             StmtOp::ExpSplit(x) => { let x = *x; Op::ExpSplit(self.lower_val(x)) }
             StmtOp::Log2Split(x) => { let x = *x; Op::Log2Split(self.lower_val(x)) }
-            StmtOp::Call(t) => Op::Call { target: t.clone() },
-            StmtOp::CallIfElse(cond, t, f) => Op::CallIfElse {
-                cond: *cond,
-                on_true: t.clone(),
-                on_false: f.clone(),
-            },
+            StmtOp::Call(t, arg_sigs, arg_regs, ret_regs, clobbers) => {
+                let (t, arg_sigs, arg_regs, ret_regs, clobbers) = (
+                    t.clone(), arg_sigs.clone(), arg_regs.clone(), ret_regs.clone(), clobbers.clone()
+                );
+                let args = arg_sigs.into_iter().map(|s| self.lower_val(s)).collect();
+                Op::Call { target: t, args, arg_regs, ret_regs, clobbers }
+            }
+            StmtOp::CallIfElse(cond, t, f, arg_sigs, arg_regs, ret_regs, clobbers) => {
+                let (cond, t, f, arg_sigs, arg_regs, ret_regs, clobbers) = (
+                    *cond, t.clone(), f.clone(), arg_sigs.clone(), arg_regs.clone(), ret_regs.clone(), clobbers.clone()
+                );
+                let args = arg_sigs.into_iter().map(|s| self.lower_val(s)).collect();
+                Op::CallIfElse { cond, on_true: t, on_false: f, args, arg_regs, ret_regs, clobbers }
+            }
             StmtOp::TailCall(t) => Op::TailCall { target: t.clone() },
-            StmtOp::Ret => Op::Ret,
+            StmtOp::Ret(val_sigs, ret_regs) => {
+                let (val_sigs, ret_regs) = (val_sigs.clone(), ret_regs.clone());
+                let values = val_sigs.into_iter().map(|s| self.lower_val(s)).collect();
+                Op::Ret { values, ret_regs }
+            }
             StmtOp::Opaque(tag, words, ins) => {
                 let (tag, words, ins) = (tag.clone(), words.clone(), ins.clone());
                 let n = self.st.blocks[b].stmts[si].results.len() as u8;

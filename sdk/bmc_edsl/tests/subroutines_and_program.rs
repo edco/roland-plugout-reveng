@@ -287,3 +287,126 @@ fn fused_call_if_else_local_subs_interp_and_link() {
     );
 }
 
+#[test]
+fn register_passed_subroutines_zero_spills_and_exact_clobbers() {
+    let mut prog = Program::new("reg_sub_demo");
+
+    // Pattern 1: direct register-passed subroutines (default ABI: r0 -> r0 and r0,r1 -> r0).
+    let half_clamp = prog.define_reg_sub1("half_clamp", |_k, x| (x * 0.5).clamp(-0.5, 0.5));
+    let mix2 = prog.define_reg_sub2("mix2", |_k, a, b| a * 0.75 + b * 0.25);
+
+    prog.set_main(|k| {
+        let in0 = k.slot(0x2010).get();
+        let in1 = k.slot(0x2011).get();
+        // `live_across` AND `a` AND `in1` remain live across subroutine calls purely in
+        // untouched hardware registers (ZERO Bank-1 call-frame or spill memory traffic!).
+        let live_across = in0 + in1;
+        let a = k.call_reg1(&half_clamp, in0);
+        let b = k.call_reg1(&half_clamp, in1);
+        let m = k.call_reg2(&mix2, a, b);
+        k.slot(0x2000).set(a);
+        k.slot(0x2001).set(b);
+        k.slot(0x2002).set(m);
+        k.slot(0x2003).set(live_across);
+    });
+
+    prog.validate().expect("program must validate");
+
+    // 1. Verify exact math in Rust reference interpreter.
+    let mut state = MachineState::new(0x2000, 64);
+    state.write_mem(MemAddr::from_flat(0x2010), DspWord::from_f64_nearest(0.8));
+    state.write_mem(MemAddr::from_flat(0x2011), DspWord::from_f64_nearest(-0.4));
+    let interp = Interpreter::new(TestHooks);
+    interp.step_program(&prog, &mut state).expect("step_program");
+    assert!((state.read_mem(MemAddr::from_flat(0x2000)).to_f64() - 0.4).abs() < 1e-6);
+    assert!((state.read_mem(MemAddr::from_flat(0x2001)).to_f64() - (-0.2)).abs() < 1e-6);
+    assert!((state.read_mem(MemAddr::from_flat(0x2002)).to_f64() - 0.25).abs() < 1e-6);
+    assert!((state.read_mem(MemAddr::from_flat(0x2003)).to_f64() - 0.4).abs() < 1e-6);
+
+    // 2. Schedule, emit, link, and assert ZERO spill / call-frame memory slots!
+    let (isa, bridge, validated) = load_isa_and_bridge();
+    let exported = prog
+        .export_bundles(&isa, &bridge, &validated, &ExportConfig::default())
+        .expect("export_bundles");
+    let linked = link_via_python(&serde_json::to_string(&exported).unwrap(), "reg_sub_demo", 0);
+
+    let disasm = linked["disasm"].as_str().unwrap();
+    assert!(!disasm.contains("[270"), "unexpected call-frame slot in reg_sub_demo:\n{disasm}");
+    assert!(!disasm.contains("[26f"), "unexpected spill slot in reg_sub_demo:\n{disasm}");
+    assert!(!disasm.contains("[210"), "unexpected spill slot in reg_sub_demo:\n{disasm}");
+
+    let entries = linked["entries"].as_array().unwrap();
+    let hc_entry = entries.iter().find(|e| e["name"] == "half_clamp").unwrap();
+    let hc_clob = hc_entry["clobbered_regs"].as_array().unwrap();
+    assert!(!hc_clob.is_empty() && hc_clob.len() < 8, "expected tight clobber set: {hc_clob:?}");
+}
+
+#[test]
+fn custom_reg_abi_preserve_and_fused_call_reg_if_else() {
+    let mut prog = Program::new("reg_dual_call");
+
+    // Stock `seg 3`-style custom ABI: r3 in -> r0 out, preserving r4!
+    let abi = RegAbi::custom(&[3], &[0], &[4]);
+    let poly_pos = prog.define_reg_sub_with_abi("poly_pos", abi.clone(), SubPlacement::Auto, |_k, a| {
+        let x = a[0];
+        // x * 0.5 + 0.25
+        vec![x * 0.5 + 0.25]
+    });
+    let poly_neg = prog.define_reg_sub_with_abi("poly_neg", abi, SubPlacement::Auto, |_k, a| {
+        let x = a[0];
+        // x * 0.25 - 0.125
+        vec![x * 0.25 - 0.125]
+    });
+
+    prog.set_main(|k| {
+        let x = k.slot(0x2010).get();
+        let keep = k.slot(0x2011).get();
+        let is_pos = x.gt(0.0);
+        let y = k.call_reg_if_else(is_pos, &poly_pos, &poly_neg, &[x])[0];
+        k.slot(0x2000).set(y);
+        k.slot(0x2001).set(y + keep);
+    });
+
+    prog.validate().expect("program must validate");
+
+    // Verify both arms in Rust interpreter.
+    let interp = Interpreter::new(TestHooks);
+    for (x, keep, exp_y) in [(0.5, 0.2, 0.5), (-0.5, 0.2, -0.25)] {
+        let mut st = MachineState::new(0x2000, 16);
+        st.write_mem(MemAddr::from_flat(0x2010), DspWord::from_f64_nearest(x));
+        st.write_mem(MemAddr::from_flat(0x2011), DspWord::from_f64_nearest(keep));
+        interp.step_program(&prog, &mut st).expect("step_program");
+        let gy = st.read_mem(MemAddr::from_flat(0x2000)).to_f64();
+        let gs = st.read_mem(MemAddr::from_flat(0x2001)).to_f64();
+        assert!((gy - exp_y).abs() < 1e-6, "x={x}: gy={gy} != {exp_y}");
+        assert!((gs - (exp_y + keep)).abs() < 1e-6, "x={x}: gs={gs}");
+    }
+
+    let (isa, bridge, validated) = load_isa_and_bridge();
+    let exported = prog
+        .export_bundles(&isa, &bridge, &validated, &ExportConfig::default())
+        .expect("export_bundles");
+    let linked = link_via_python(&serde_json::to_string(&exported).unwrap(), "reg_dual_call", 0);
+
+    let disasm = linked["disasm"].as_str().unwrap();
+    assert!(
+        disasm.contains("call 0x") && disasm.contains("| call 0x") && disasm.contains("| cond 7, 2, 1"),
+        "expected fused 3b06 dual-call:\n{disasm}"
+    );
+    assert!(!disasm.contains("[210"), "expected zero spills:\n{disasm}");
+
+    // Verify `preserve: [4]` was strictly honored in both callees!
+    let entries = linked["entries"].as_array().unwrap();
+    for sub_name in ["poly_pos", "poly_neg"] {
+        let ent = entries.iter().find(|e| e["name"] == sub_name).unwrap();
+        let clobs: Vec<u64> = ent["clobbered_regs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert!(!clobs.contains(&4), "{sub_name} clobbered preserved r4: {clobs:?}");
+    }
+}
+
+

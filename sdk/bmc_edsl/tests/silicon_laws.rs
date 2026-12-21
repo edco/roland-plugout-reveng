@@ -141,6 +141,7 @@ impl ProbeKernel {
                 poked_imms: Vec::new(),
                 ring_shifts: Vec::new(),
                 num_values: 0,
+                reg_abi: None,
             },
             next_val: 0,
             next_inst: 0,

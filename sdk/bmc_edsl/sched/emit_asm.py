@@ -298,7 +298,7 @@ def format_unit_tokens(
     reg_fields = [
         fn for fn in shown
         if fn != "D"
-        and not (fn == "R" and meta["family"] == "transfer" and out_regs)
+        and not (fn == "R" and (meta["family"] == "transfer" or op["unit"] == "T") and out_regs)
         and fn != "ref"
         and not (fn == "index" and meta["family"] == "hreg")
         and not (mnem == "setflags" and fn == "Y")
@@ -388,7 +388,7 @@ def format_unit_tokens(
             neg = in_neg[in_cursor] if in_cursor < len(in_neg) else False
             in_cursor += 1
             tokens.append(fmt_reg(r, neg))
-        elif fname == "D" or (fname == "R" and meta["family"] == "transfer" and out_regs):
+        elif fname == "D" or (fname == "R" and (meta["family"] == "transfer" or op["unit"] == "T") and out_regs):
             tokens.append(fmt_reg(out_regs[0]))
         elif fname == "ref":
             tokens.append(f"[{meta['ref_addr']:04x}]@{ref_slot}")

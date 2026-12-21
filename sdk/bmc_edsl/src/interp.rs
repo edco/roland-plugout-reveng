@@ -85,6 +85,18 @@ pub trait HardwareHooks {
 
     /// Optional hook for `CallTarget::Abs(prg_hw)` (external/resident subroutines).
     fn eval_extern_call(&self, _prg_hw: u16, _state: &mut MachineState) {}
+
+    /// Optional hook for register-passed `CallTarget::Abs(prg_hw)` calls.
+    fn eval_extern_reg_call(
+        &self,
+        prg_hw: u16,
+        _args: &[DspWord],
+        n_out: usize,
+        state: &mut MachineState,
+    ) -> Vec<DspWord> {
+        self.eval_extern_call(prg_hw, state);
+        vec![DspWord::ZERO; n_out]
+    }
 }
 
 /// Complete architectural state of one BMC DSP core across sample ticks.
@@ -177,7 +189,7 @@ impl<H: HardwareHooks> Interpreter<H> {
     /// Execute one sample tick of `kernel` against `state`, including end-of-sample
     /// Bank-0 ring shifts. Returns the number of IR instructions executed.
     pub fn step(&self, kernel: &Kernel, state: &mut MachineState) -> Result<usize, InterpError> {
-        let insts_run = self.exec_kernel(kernel, state, None, 0)?;
+        let (insts_run, _) = self.exec_kernel(kernel, state, None, &[], 0)?;
         self.apply_ring_shifts(kernel, state);
         Ok(insts_run)
     }
@@ -191,7 +203,7 @@ impl<H: HardwareHooks> Interpreter<H> {
         let main = program.main.as_ref().expect("Program has no main kernel");
         let subs: BTreeMap<&str, &Kernel> =
             program.subs.iter().map(|s| (s.name.as_str(), &s.kernel)).collect();
-        let insts_run = self.exec_kernel(main, state, Some(&subs), 0)?;
+        let (insts_run, _) = self.exec_kernel(main, state, Some(&subs), &[], 0)?;
         self.apply_ring_shifts(main, state);
         Ok(insts_run)
     }
@@ -212,23 +224,25 @@ impl<H: HardwareHooks> Interpreter<H> {
     fn exec_call_target(
         &self,
         target: &CallTarget,
+        args: &[DspWord],
+        n_out: usize,
         state: &mut MachineState,
         subs: Option<&BTreeMap<&str, &Kernel>>,
         depth: usize,
-    ) -> Result<usize, InterpError> {
+    ) -> Result<(usize, Vec<DspWord>), InterpError> {
         if depth >= 16 {
             return Err(InterpError::StepLimitExceeded);
         }
         match target {
             CallTarget::Abs(addr) => {
-                self.hooks.eval_extern_call(*addr, state);
-                Ok(0)
+                let outs = self.hooks.eval_extern_reg_call(*addr, args, n_out, state);
+                Ok((0, outs))
             }
             CallTarget::Sym(name) => {
                 let Some(sub_k) = subs.and_then(|m| m.get(name.as_str()).copied()) else {
                     return Err(InterpError::StepLimitExceeded);
                 };
-                self.exec_kernel(sub_k, state, subs, depth + 1)
+                self.exec_kernel(sub_k, state, subs, args, depth + 1)
             }
         }
     }
@@ -238,12 +252,18 @@ impl<H: HardwareHooks> Interpreter<H> {
         kernel: &Kernel,
         state: &mut MachineState,
         subs: Option<&BTreeMap<&str, &Kernel>>,
+        entry_args: &[DspWord],
         depth: usize,
-    ) -> Result<usize, InterpError> {
+    ) -> Result<(usize, Vec<DspWord>), InterpError> {
         let mut vals = vec![DspWord::ZERO; kernel.num_values as usize];
         let mut current = kernel.entry;
+        let entry_blk = &kernel.blocks[current.0 as usize];
+        for (param, &arg_w) in entry_blk.params.iter().zip(entry_args) {
+            vals[param.0 as usize] = arg_w;
+        }
         let mut blocks_run = 0usize;
         let mut insts_run = 0usize;
+        let mut ret_vals: Vec<DspWord> = Vec::new();
 
         'blk_loop: loop {
             if blocks_run >= self.max_blocks_per_sample {
@@ -259,28 +279,41 @@ impl<H: HardwareHooks> Interpreter<H> {
                     }
                 }
                 match &inst.op {
-                    Op::Ret => {
+                    Op::Ret { values, .. } => {
                         insts_run += 1;
+                        ret_vals = values.iter().map(|v| vals[v.0 as usize]).collect();
                         break 'blk_loop;
                     }
-                    Op::Call { target } => {
+                    Op::Call { target, args, ret_regs, .. } => {
                         insts_run += 1;
-                        insts_run += self.exec_call_target(target, state, subs, depth)?;
+                        let call_args: Vec<DspWord> = args.iter().map(|v| vals[v.0 as usize]).collect();
+                        let (n, outs) = self.exec_call_target(target, &call_args, ret_regs.len(), state, subs, depth)?;
+                        insts_run += n;
+                        for (dst, w) in inst.results.iter().zip(outs) {
+                            vals[dst.0 as usize] = w;
+                        }
                         continue;
                     }
-                    Op::CallIfElse { cond, on_true, on_false } => {
+                    Op::CallIfElse { cond, on_true, on_false, args, ret_regs, .. } => {
                         insts_run += 1;
                         let chosen = if self.eval_pred(*cond, &state.flags) {
                             on_true
                         } else {
                             on_false
                         };
-                        insts_run += self.exec_call_target(chosen, state, subs, depth)?;
+                        let call_args: Vec<DspWord> = args.iter().map(|v| vals[v.0 as usize]).collect();
+                        let (n, outs) = self.exec_call_target(chosen, &call_args, ret_regs.len(), state, subs, depth)?;
+                        insts_run += n;
+                        for (dst, w) in inst.results.iter().zip(outs) {
+                            vals[dst.0 as usize] = w;
+                        }
                         continue;
                     }
                     Op::TailCall { target } => {
                         insts_run += 1;
-                        insts_run += self.exec_call_target(target, state, subs, depth)?;
+                        let (n, outs) = self.exec_call_target(target, &[], 0, state, subs, depth)?;
+                        insts_run += n;
+                        ret_vals = outs;
                         break 'blk_loop;
                     }
                     _ => {
@@ -311,7 +344,7 @@ impl<H: HardwareHooks> Interpreter<H> {
             current = next.block;
         }
 
-        Ok(insts_run)
+        Ok((insts_run, ret_vals))
     }
 
     #[inline]
@@ -674,7 +707,7 @@ impl<H: HardwareHooks> Interpreter<H> {
                 set1!(self.eval_operand(chosen, kernel, state, vals)?);
             }
 
-            Op::Nop | Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret => {}
+            Op::Nop | Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. } => {}
             Op::Opaque { tag, raw_words, inputs, num_outputs } => {
                 let mut eval_in = Vec::with_capacity(inputs.len());
                 for op in inputs {

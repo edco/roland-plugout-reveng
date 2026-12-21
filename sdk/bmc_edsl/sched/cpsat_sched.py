@@ -160,6 +160,7 @@ class InstNode:
     mul_units: int = 0
     origin_bundle: int | None = None
     origin_regs: dict[int, int] = field(default_factory=dict)
+    clobber_regs: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ class BlockProblem:
     live_in: list[int] = field(default_factory=list)
     live_out: list[int] = field(default_factory=list)
     pinned_regs: dict[int, int] = field(default_factory=dict)
+    forbidden_regs: list[int] = field(default_factory=list)
     stock_cycles: int | None = None
 
 
@@ -211,6 +213,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
                 mul_units=int(item.get("mul_units", 0)),
                 origin_bundle=item.get("origin_bundle"),
                 origin_regs={int(k): int(v) for k, v in item.get("origin_regs", {}).items()},
+                clobber_regs=tuple(int(r) for r in item.get("clobber_regs", ())),
             )
         )
     deps = [
@@ -230,6 +233,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
         live_in=[int(v) for v in raw.get("live_in", ())],
         live_out=[int(v) for v in raw.get("live_out", ())],
         pinned_regs={int(k): int(v) for k, v in raw.get("pinned_regs", {}).items()},
+        forbidden_regs=[int(r) for r in raw.get("forbidden_regs", ())],
         stock_cycles=raw.get("stock_cycles"),
     )
 
@@ -869,11 +873,14 @@ def _linear_scan_regalloc(
     group_span: dict[int, tuple[int, int]] = {}
     group_allowed: dict[int, set[int]] = {}
     group_pin: dict[int, int] = {}
+    forbidden_set = set(prob.forbidden_regs)
     for root, members in groups.items():
         s = min(intervals[v][0] for v in members)
         e = max(intervals[v][1] for v in members)
         group_span[root] = (s, e)
         allowed_set = set(range(NUM_REGS))
+        if forbidden_set and any(v not in live_in_set for v in members):
+            allowed_set -= forbidden_set
         pin: int | None = None
         for v in members:
             if v in fixed_allowed:
@@ -892,11 +899,34 @@ def _linear_scan_regalloc(
     reg_of: dict[int, int] = {}
     reg_intervals: list[list[tuple[int, int]]] = [[] for _ in range(NUM_REGS)]
 
+    # Seed callee clobber intervals `[c, c + 1)` on clobbered registers not written as call outputs.
+    for i, inst in enumerate(prob.insts):
+        if not inst.clobber_regs:
+            continue
+        c = sched_cycle[i]
+        cand = inst.candidates[chosen_cand[i]]
+        out_set = set(inst.outputs)
+        out_fixed = {
+            allowed[0]
+            for v, allowed in cand.fixed_regs
+            if v in out_set and len(allowed) == 1
+        }
+        for r in inst.clobber_regs:
+            if 0 <= r < NUM_REGS and r not in out_fixed:
+                reg_intervals[r].append((c, c + 1))
+
     def overlaps(r: int, s: int, e: int) -> bool:
         return any(not (e <= os or oe <= s) for os, oe in reg_intervals[r])
 
-    # Assign pinned groups first, then chronological by coalesced interval start.
-    order = sorted(groups.keys(), key=lambda g: (0 if g in group_pin else 1, group_span[g][0], g))
+    # Assign pinned and single-register-constrained (`fixed_regs`) groups first, then chronological.
+    order = sorted(
+        groups.keys(),
+        key=lambda g: (
+            0 if g in group_pin else (1 if len(group_allowed[g]) == 1 else 2),
+            group_span[g][0],
+            g,
+        ),
+    )
     for g in order:
         s, e = group_span[g]
         if g in group_pin:
@@ -1058,6 +1088,7 @@ def schedule_block_cpsat(
     reg_var: dict[int, cp_model.IntVar] = {}
     is_reg: dict[int, list[cp_model.IntVar]] = {}
     intervals_by_reg: list[list[cp_model.IntervalVar]] = [[] for _ in range(NUM_REGS)]
+    forbidden_set = set(prob.forbidden_regs)
 
     for v in active_vals:
         rv = model.NewIntVar(0, NUM_REGS - 1, f"r_{v}")
@@ -1069,11 +1100,16 @@ def schedule_block_cpsat(
 
         if v in prob.pinned_regs:
             model.Add(rv == prob.pinned_regs[v])
-        elif allowed_regs and v in allowed_regs:
-            allow_set = set(allowed_regs[v])
-            for r in range(NUM_REGS):
-                if r not in allow_set:
-                    model.Add(ir[r] == 0)
+        else:
+            if forbidden_set and v not in live_in_set:
+                for r in forbidden_set:
+                    if 0 <= r < NUM_REGS:
+                        model.Add(ir[r] == 0)
+            if allowed_regs and v in allowed_regs:
+                allow_set = set(allowed_regs[v])
+                for r in range(NUM_REGS):
+                    if r not in allow_set:
+                        model.Add(ir[r] == 0)
 
         if v in live_in_set:
             start_v = model.NewConstant(-1)
@@ -1099,6 +1135,25 @@ def schedule_block_cpsat(
         for r in range(NUM_REGS):
             iv = model.NewOptionalIntervalVar(start_v, size_v, end_v, ir[r], f"iv_{v}_{r}")
             intervals_by_reg[r].append(iv)
+
+    # Callee clobber intervals: block values live across a register-ABI call from using
+    # any register clobbered by the callee (while allowing inputs consumed AT `cycle[i]`
+    # and outputs defined AT `cycle[i]`).
+    for i, inst in enumerate(prob.insts):
+        if not inst.clobber_regs:
+            continue
+        out_set = set(inst.outputs)
+        out_fixed = {
+            allowed[0]
+            for v, allowed in inst.candidates[0].fixed_regs
+            if v in out_set and len(allowed) == 1
+        }
+        for r in inst.clobber_regs:
+            if 0 <= r < NUM_REGS and r not in out_fixed:
+                clob_end = model.NewIntVar(1, horizon + 1, f"cend_{i}_{r}")
+                model.Add(clob_end == cycle[i] + 1)
+                iv = model.NewIntervalVar(cycle[i], 1, clob_end, f"clob_{i}_{r}")
+                intervals_by_reg[r].append(iv)
 
     for r in range(NUM_REGS):
         if intervals_by_reg[r]:

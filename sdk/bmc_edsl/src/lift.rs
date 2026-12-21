@@ -635,6 +635,7 @@ impl<'a> Lifter<'a> {
             sym_slots: Vec::new(),
             required_core: CoreKind::Standard,
             num_values: self.next_val,
+            reg_abi: None,
         };
         kernel.validate().map_err(LiftError::Verify)?;
         Ok(kernel)

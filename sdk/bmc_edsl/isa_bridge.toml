@@ -1470,6 +1470,7 @@ half = false
 [[rules]]
 family = "transfer"
 mnemonic = "movr7"
+policy = "lift_only" # Silicon-verified on DSP5 2026-12-21: `0c02 1fe1` with r7=0.75 yielded r1=0.0 (not r7); emit `mov`/`f4` instead
 [rules.action]
 kind = "map"
 op = "mov"

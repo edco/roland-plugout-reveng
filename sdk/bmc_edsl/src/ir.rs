@@ -177,6 +177,45 @@ pub enum CallTarget {
     Abs(u16),
 }
 
+/// Register calling convention for a hardware-register-passed subroutine (Pattern 1,
+/// matching stock `seg 3` subroutines where inputs/outputs live directly in `r0..r7`
+/// and untouched registers remain live across calls with zero memory spills).
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize)]
+pub struct RegAbi {
+    /// Hardware register indices (`0..=7`) holding entry arguments in order.
+    pub inputs: Vec<u8>,
+    /// Hardware register indices (`0..=7`) holding return values at `ret` in order.
+    pub outputs: Vec<u8>,
+    /// Optional registers (`0..=7`) the callee is forbidden to overwrite (stock-matching opt-in).
+    pub preserve: Vec<u8>,
+}
+
+impl RegAbi {
+    /// Default compiler-chosen ABI for original segments: inputs in `r0..r(n_in-1)`,
+    /// outputs in `r0..r(n_out-1)`, no forced preserve constraints (exact clobber mask is
+    /// computed automatically after scheduling the callee and propagated to all callers).
+    pub fn auto(n_in: usize, n_out: usize) -> Self {
+        assert!(n_in <= 8 && n_out <= 8, "RegAbi supports at most 8 registers");
+        Self {
+            inputs: (0..n_in as u8).collect(),
+            outputs: (0..n_out as u8).collect(),
+            preserve: Vec::new(),
+        }
+    }
+
+    /// Explicit stock-matching ABI pinning exact input, output, and preserved registers.
+    pub fn custom(inputs: &[u8], outputs: &[u8], preserve: &[u8]) -> Self {
+        for &r in inputs.iter().chain(outputs.iter()).chain(preserve.iter()) {
+            assert!(r < 8, "register index r{r} out of range (0..7)");
+        }
+        Self {
+            inputs: inputs.to_vec(),
+            outputs: outputs.to_vec(),
+            preserve: preserve.to_vec(),
+        }
+    }
+}
+
 /// Predication guard derived from a `cond` unit word.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CondPred {
@@ -447,9 +486,17 @@ pub enum Op {
 
     // --- Subroutines & Absolute Control Flow ---
     /// Subroutine call (`0x00aY <target>`), optionally predicated by `Inst::pred`.
-    /// A 1-bundle delay slot is emitted automatically after the call bundle.
+    /// When `args`/`ret_regs` are non-empty, passes/receives values directly in `r0..r7`
+    /// (`arg_regs[k]`, `ret_regs[k]`) and uses callee clobber tracking (`clobbers`) to keep
+    /// caller values live in untouched registers with zero memory spills.
     Call {
         target: CallTarget,
+        args: Vec<ValueId>,
+        arg_regs: Vec<u8>,
+        ret_regs: Vec<u8>,
+        /// Optional explicit clobber set (used for extern register-passed subs; for defined
+        /// subs, `link_program.py` computes the exact clobber mask after scheduling the callee).
+        clobbers: Option<Vec<u8>>,
     },
     /// Fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
     /// When `cond` is true, calls `on_true`; when false, calls `on_false`.
@@ -457,14 +504,21 @@ pub enum Op {
         cond: CondPred,
         on_true: CallTarget,
         on_false: CallTarget,
+        args: Vec<ValueId>,
+        arg_regs: Vec<u8>,
+        ret_regs: Vec<u8>,
+        clobbers: Option<Vec<u8>>,
     },
     /// Tail call / absolute jump without link (`0x008Y <target>`), optionally predicated.
     TailCall {
         target: CallTarget,
     },
     /// Subroutine return (`0x00f8`), optionally predicated (`return_if(cond)`).
-    /// A 1-bundle delay slot is emitted automatically after the return bundle.
-    Ret,
+    /// When `values` is non-empty, pins each return value to `ret_regs[k]` before returning.
+    Ret {
+        values: Vec<ValueId>,
+        ret_regs: Vec<u8>,
+    },
 
     // --- Structural / Uncertified ---
     /// `f7` section marker / `noop`
@@ -491,11 +545,11 @@ impl Op {
             | Self::Dsp6EnvWrite { .. }
             | Self::Cmp(_, _)
             | Self::SetFlags { .. }
-            | Self::Call { .. }
-            | Self::CallIfElse { .. }
             | Self::TailCall { .. }
-            | Self::Ret
+            | Self::Ret { .. }
             | Self::Nop => 0,
+
+            Self::Call { ret_regs, .. } | Self::CallIfElse { ret_regs, .. } => ret_regs.len(),
 
             Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) => 2,
 
@@ -626,14 +680,21 @@ impl Op {
                     f(*op);
                 }
             }
+            Self::Call { args, .. } | Self::CallIfElse { args, .. } => {
+                for &a in args {
+                    val(a);
+                }
+            }
+            Self::Ret { values, .. } => {
+                for &v in values {
+                    val(v);
+                }
+            }
             Self::ReadF5 { .. }
             | Self::LoadDirect(_)
             | Self::LoadIndexed { .. }
             | Self::SetFlags { src: None, .. }
-            | Self::Call { .. }
-            | Self::CallIfElse { .. }
             | Self::TailCall { .. }
-            | Self::Ret
             | Self::Nop => {}
         }
     }
@@ -686,7 +747,7 @@ impl Op {
                 }
             }
             Self::ReadF5 { .. } => set.reads.push(Effect::DelayTap),
-            Self::Call { .. } | Self::CallIfElse { .. } | Self::TailCall { .. } | Self::Ret
+            Self::Call { .. } | Self::CallIfElse { .. } | Self::TailCall { .. } | Self::Ret { .. }
             | Self::Opaque { .. } => {
                 set.reads.push(Effect::All);
                 set.writes.push(Effect::All);
@@ -776,6 +837,8 @@ pub struct Kernel {
     pub poked_imms: Vec<PokedDecl>,
     pub ring_shifts: Vec<RingShift>,
     pub num_values: u32,
+    /// Optional register calling convention for register-passed subroutines.
+    pub reg_abi: Option<RegAbi>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

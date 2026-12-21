@@ -40,16 +40,104 @@ BARRIER = [0x001F, 0x0001]
 SECTION_HALT = [0x0A02, 0xFF70]  # `f7 r7, r0` — silicon-required halt before `0x001F` barrier
 
 
+def _inject_clobbers(bundle: dict[str, Any], sub_clobbers: dict[str, set[int]]) -> dict[str, Any]:
+    """Return a shallow-copied bundle with exact callee clobber sets injected onto Call/CallIfElse nodes."""
+    inst_meta = {int(k): v for k, v in bundle["inst_meta"].items()}
+    new_blocks = []
+    for raw_blk in bundle["blocks"]:
+        new_insts = []
+        for item in raw_blk["insts"]:
+            iid = int(item["inst_id"])
+            meta = inst_meta.get(iid, {})
+            ct = meta.get("call_target")
+            cft = meta.get("call_false_target")
+            if ct is None and cft is None:
+                new_insts.append(item)
+                continue
+            clob: set[int] = set(int(r) for r in item.get("clobber_regs", ()))
+            for t in (ct, cft):
+                if t and t.get("kind") == "sym" and t["name"] in sub_clobbers:
+                    clob |= sub_clobbers[t["name"]]
+            if clob:
+                updated = dict(item)
+                updated["clobber_regs"] = sorted(clob)
+                new_insts.append(updated)
+            else:
+                new_insts.append(item)
+        nb = dict(raw_blk)
+        nb["insts"] = new_insts
+        new_blocks.append(nb)
+    nbundle = dict(bundle)
+    nbundle["blocks"] = new_blocks
+    return nbundle
+
+
+def _compute_written_regs(
+    sched_blocks: list[dict[str, Any]],
+    inst_meta: dict[int, dict[str, Any]],
+    sub_clobbers: dict[str, set[int]],
+) -> set[int]:
+    """Compute the exact set of hardware registers `r0..r7` clobbered by a scheduled subroutine."""
+    written: set[int] = set()
+    for blk in sched_blocks:
+        for b in blk.get("bundles", ()):
+            for op in b.get("ops", ()):
+                for r in op.get("out_regs", ()):
+                    written.add(int(r))
+                meta = inst_meta.get(int(op["inst_id"]), {})
+                for key in ("call_target", "call_false_target"):
+                    t = meta.get(key)
+                    if t and t.get("kind") == "sym" and t["name"] in sub_clobbers:
+                        written |= sub_clobbers[t["name"]]
+    return written
+
+
+def _topo_order_subs(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order subroutines leaves-first so every callee's clobber set is known before its callers."""
+    by_name = {s["name"]: s for s in subs}
+    deps: dict[str, set[str]] = {s["name"]: set() for s in subs}
+    for s in subs:
+        for meta in s["bundle"].get("inst_meta", {}).values():
+            for key in ("call_target", "call_false_target"):
+                t = meta.get(key)
+                if t and t.get("kind") == "sym" and t["name"] in by_name and t["name"] != s["name"]:
+                    deps[s["name"]].add(t["name"])
+    order: list[str] = []
+    visited: set[str] = set()
+    visiting: set[str] = set()
+
+    def _visit(name: str) -> None:
+        if name in visited or name in visiting:
+            return
+        visiting.add(name)
+        for dep in sorted(deps[name]):
+            _visit(dep)
+        visiting.discard(name)
+        visited.add(name)
+        order.append(name)
+
+    for s in subs:
+        _visit(s["name"])
+    return [by_name[n] for n in order]
+
+
 def _compile_kernel_bundle(
     bundle: dict[str, Any],
     classes: list[Any],
+    sub_clobbers: dict[str, set[int]],
     time_limit_s: float = 5.0,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], set[int]]:
+    patched = _inject_clobbers(bundle, sub_clobbers)
     sched_blocks = cpsat_sched.schedule_kernel_blocks(
-        bundle["blocks"], classes, time_limit_s=time_limit_s
+        patched["blocks"], classes, time_limit_s=time_limit_s
     )
-    inst_meta = {int(k): v for k, v in bundle["inst_meta"].items()}
-    return emit_asm.emit_kernel(sched_blocks, inst_meta, prg_base_word=0)
+    for raw_blk, sb in zip(patched["blocks"], sched_blocks):
+        if raw_blk.get("insts") and sb.get("status") == "INFEASIBLE":
+            raise RuntimeError(f"scheduler returned INFEASIBLE for block {raw_blk['name']!r}")
+    inst_meta = {int(k): v for k, v in patched["inst_meta"].items()}
+    emitted = emit_asm.emit_kernel(sched_blocks, inst_meta, prg_base_word=0)
+    written = _compute_written_regs(sched_blocks, inst_meta, sub_clobbers)
+    return emitted, written
 
 
 def link_program(
@@ -62,12 +150,16 @@ def link_program(
     isa_path = RPR_ROOT / "asm" / "isa.json"
     classes = cpsat_sched.load_certified_classes(isa_path)
 
-    # 1. Compile main and every subroutine independently (offsets relative to 0).
-    main_emitted = _compile_kernel_bundle(prog["main"], classes, time_limit_s=time_limit_s)
+    # 1. Compile subroutines leaves-first so exact callee clobber masks propagate to callers,
+    #    then compile `main` last with all callee clobber sets known!
+    sub_clobbers: dict[str, set[int]] = {}
     sub_emitted: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-    for sub in prog.get("subs", []):
-        em = _compile_kernel_bundle(sub["bundle"], classes, time_limit_s=time_limit_s)
+    for sub in _topo_order_subs(prog.get("subs", [])):
+        em, clob = _compile_kernel_bundle(sub["bundle"], classes, sub_clobbers, time_limit_s=time_limit_s)
         sub_emitted[sub["name"]] = (sub["placement"], em)
+        sub_clobbers[sub["name"]] = clob
+
+    main_emitted, _ = _compile_kernel_bundle(prog["main"], classes, sub_clobbers, time_limit_s=time_limit_s)
 
     # 2. Group units into ordered sections + explicit `at_hw` items.
     sections: dict[int, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
@@ -98,7 +190,7 @@ def link_program(
         off_hw = len(words)
         prg_hw = prg_base_word + off_hw
         words.extend(em["words"])
-        entries[name] = {
+        entry = {
             "name": name,
             "section": section_idx,
             "offset_hw": off_hw,
@@ -106,6 +198,9 @@ def link_program(
             "prg_byte": prg_hw * 2,
             "word_count": len(em["words"]),
         }
+        if name in sub_clobbers:
+            entry["clobbered_regs"] = sorted(sub_clobbers[name])
+        entries[name] = entry
         asm_parts.append(f"; === {name} @ prg_hw=0x{prg_hw:04x} ({len(em['words'])} hw) ===\n{em['asm']}")
         for cr in em.get("call_relocations", []):
             pending_calls.append({

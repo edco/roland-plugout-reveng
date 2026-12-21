@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use crate::bridge::BridgeSpec;
 use crate::bridge_validate::{IsaDoc, ValidatedIsa};
-use crate::edsl::{KernelBuilder, Sig, Sub1, Sub2, SubRef, build_kernel};
-use crate::ir::{CallTarget, Kernel, MemAddr, MemRef, Op, VerifyError};
+use crate::edsl::{KernelBuilder, RegSub, RegSub1, RegSub2, Sig, Sub1, Sub2, SubRef, build_kernel, build_reg_sub_kernel};
+use crate::ir::{CallTarget, Kernel, MemAddr, MemRef, Op, RegAbi, VerifyError};
 use crate::sched_export::{ExportConfig, ExportError, ExportedKernel, export_kernel_bundle};
 
 /// Default Bank-1 flat base address for compiler-allocated subroutine argument/return frames
@@ -51,6 +51,10 @@ pub struct SubDef {
 pub struct ExternSubDef {
     pub name: String,
     pub prg_hw: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reg_abi: Option<RegAbi>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clobbers: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -207,14 +211,110 @@ impl Program {
         Sub2::new(CallTarget::Sym(name.into()), arg0, arg1, ret0)
     }
 
+    /// Define a 1-arg -> 1-ret register-passed subroutine (default ABI: `r0 -> r0`,
+    /// zero Bank-1 call-frame traffic, exact clobber mask computed automatically).
+    pub fn define_reg_sub1(
+        &mut self,
+        name: &str,
+        body: impl FnOnce(&mut KernelBuilder, Sig) -> Sig,
+    ) -> RegSub1 {
+        self.define_reg_sub1_at(name, SubPlacement::Auto, body)
+    }
+
+    /// Define a 1-arg -> 1-ret register-passed subroutine with explicit placement.
+    pub fn define_reg_sub1_at(
+        &mut self,
+        name: &str,
+        placement: SubPlacement,
+        body: impl FnOnce(&mut KernelBuilder, Sig) -> Sig,
+    ) -> RegSub1 {
+        let abi = RegAbi::auto(1, 1);
+        let sub = self.define_reg_sub_with_abi(name, abi, placement, |k, args| vec![body(k, args[0])]);
+        RegSub1::from_reg_sub(sub)
+    }
+
+    /// Define a 2-arg -> 1-ret register-passed subroutine (default ABI: `r0, r1 -> r0`,
+    /// zero Bank-1 call-frame traffic, exact clobber mask computed automatically).
+    pub fn define_reg_sub2(
+        &mut self,
+        name: &str,
+        body: impl FnOnce(&mut KernelBuilder, Sig, Sig) -> Sig,
+    ) -> RegSub2 {
+        self.define_reg_sub2_at(name, SubPlacement::Auto, body)
+    }
+
+    /// Define a 2-arg -> 1-ret register-passed subroutine with explicit placement.
+    pub fn define_reg_sub2_at(
+        &mut self,
+        name: &str,
+        placement: SubPlacement,
+        body: impl FnOnce(&mut KernelBuilder, Sig, Sig) -> Sig,
+    ) -> RegSub2 {
+        let abi = RegAbi::auto(2, 1);
+        let sub = self.define_reg_sub_with_abi(name, abi, placement, |k, args| {
+            vec![body(k, args[0], args[1])]
+        });
+        RegSub2::from_reg_sub(sub)
+    }
+
+    /// Define a register-passed subroutine with an explicit `RegAbi` (inputs, outputs, preserve)
+    /// and explicit `SubPlacement` (opt-in stock-matching, e.g. `seg 3` `r3 -> r0` preserving `r4`).
+    pub fn define_reg_sub_with_abi(
+        &mut self,
+        name: &str,
+        abi: RegAbi,
+        placement: SubPlacement,
+        body: impl FnOnce(&mut KernelBuilder, &[Sig]) -> Vec<Sig>,
+    ) -> RegSub {
+        let ret_regs = abi.outputs.clone();
+        let kernel = build_reg_sub_kernel(name, abi.clone(), |k, args| {
+            let outs = body(k, args);
+            assert_eq!(
+                outs.len(),
+                ret_regs.len(),
+                "subroutine {name:?} returned {} values, expected {} per RegAbi",
+                outs.len(),
+                ret_regs.len()
+            );
+            k.ret_vals(&outs, &ret_regs);
+        });
+        self.subs.push(SubDef {
+            name: name.into(),
+            placement,
+            kernel,
+        });
+        RegSub::new(CallTarget::Sym(name.into()), abi, None)
+    }
+
     /// Declare an external/resident subroutine at a fixed 16-bit PRG halfword address
     /// (opt-in stock-matching / resident hook, e.g. `0x5800`, `0x6000`).
     pub fn declare_extern_sub(&mut self, name: &str, prg_hw: u16) -> SubRef {
         self.extern_subs.push(ExternSubDef {
             name: name.into(),
             prg_hw,
+            reg_abi: None,
+            clobbers: None,
         });
         SubRef::extern_at(prg_hw)
+    }
+
+    /// Declare an external/resident register-passed subroutine at a fixed PRG address with
+    /// explicit register ABI and known clobbered registers.
+    pub fn declare_extern_reg_sub(
+        &mut self,
+        name: &str,
+        prg_hw: u16,
+        abi: RegAbi,
+        clobbers: &[u8],
+    ) -> RegSub {
+        let clob = clobbers.to_vec();
+        self.extern_subs.push(ExternSubDef {
+            name: name.into(),
+            prg_hw,
+            reg_abi: Some(abi.clone()),
+            clobbers: Some(clob.clone()),
+        });
+        RegSub::new(CallTarget::Abs(prg_hw), abi, Some(clob))
     }
 
     /// Build and attach the main entry kernel of the program.
@@ -257,7 +357,7 @@ impl Program {
                         Ok(())
                     };
                     match &inst.op {
-                        Op::Call { target } | Op::TailCall { target } => check_target(target)?,
+                        Op::Call { target, .. } | Op::TailCall { target } => check_target(target)?,
                         Op::CallIfElse { on_true, on_false, .. } => {
                             check_target(on_true)?;
                             check_target(on_false)?;
@@ -308,6 +408,7 @@ impl Program {
             subs.push(ExportedSub {
                 name: sub.name.clone(),
                 placement: sub.placement,
+                reg_abi: sub.kernel.reg_abi.clone(),
                 bundle: exported,
             });
         }
@@ -335,6 +436,8 @@ pub struct ExportedProgram {
 pub struct ExportedSub {
     pub name: String,
     pub placement: SubPlacement,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reg_abi: Option<RegAbi>,
     pub bundle: ExportedKernel,
 }
 
@@ -353,14 +456,14 @@ fn ensure_sub_returns(kernel: &mut Kernel) {
             continue;
         }
         let already_exits = blk.insts.last().map_or(false, |inst| {
-            inst.pred.is_none() && matches!(inst.op, Op::Ret | Op::TailCall { .. })
+            inst.pred.is_none() && matches!(inst.op, Op::Ret { .. } | Op::TailCall { .. })
         });
         if !already_exits {
             blk.insts.push(crate::ir::Inst {
                 id: crate::ir::InstId(next_inst),
                 results: Vec::new(),
                 pred: None,
-                op: Op::Ret,
+                op: Op::Ret { values: Vec::new(), ret_regs: Vec::new() },
                 origin: None,
             });
             next_inst += 1;

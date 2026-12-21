@@ -281,11 +281,15 @@ use bmc_edsl::prelude::*;
 
 let mut prog = Program::new("my_effect");
 
-// 1-arg -> 1-ret and 2-arg -> 1-ret subroutines:
-// Compiler allocates non-overlapping Bank-1 call-frame slots, auto-emits `ret` + delay slot,
-// and caller-save spills any SSA values live across `call` sites automatically.
-let soft_clip = prog.define_sub1("soft_clip", |_k, x| (x * 0.5).clamp(-0.5, 0.5));
-let mix2      = prog.define_sub2("mix2",      |_k, a, b| a * 0.75 + b * 0.25);
+// Pattern 1 (preferred for math/curve helpers): direct register-passed subroutines.
+// Default ABI: inputs in `r0..r(k-1)`, return in `r0`. The linker schedules callees
+// leaves-first, computes each callee's exact clobbered-register mask, and keeps caller
+// values live across calls in untouched registers with ZERO Bank-1 spill traffic!
+let soft_clip = prog.define_reg_sub1("soft_clip", |_k, x| (x * 0.5).clamp(-0.5, 0.5));
+let mix2      = prog.define_reg_sub2("mix2",      |_k, a, b| a * 0.75 + b * 0.25);
+
+// Pattern 3 (Bank-1 staging call frames): `define_sub1` / `define_sub2` are also
+// available when a subroutine is large enough to clobber all 8 registers.
 
 // Void subroutines support early returns (`return_if`) and tail calls (`tail_call`).
 let tail_fn = prog.define_sub("tail_fn", |k| { k.slot(0x2005).set(0.75); });
@@ -299,10 +303,10 @@ let guarded = prog.define_sub("guarded", |k| {
 prog.set_main(|k| {
     let in0 = k.slot(0x2010).get();
     let in1 = k.slot(0x2011).get();
-    let sum = in0 + in1;             // safely spilled across calls automatically
-    let a = k.call1(&soft_clip, in0);
-    let b = k.call1(&soft_clip, in1);
-    let m = k.call2(&mix2, a, b);
+    let sum = in0 + in1;             // stays live across reg-ABI calls in an untouched register!
+    let a = k.call_reg1(&soft_clip, in0);
+    let b = k.call_reg1(&soft_clip, in1);
+    let m = k.call_reg2(&mix2, a, b);
     k.call(&guarded);
     k.call_if_else(in0.gt(0.0), &tail_fn, &guarded); // fused single-bundle `3b06` dual-call
     k.switch_call(in1, &[(0.0, &tail_fn), (0.25, &guarded)], Some(&tail_fn));
@@ -314,13 +318,14 @@ prog.validate()?;
 ```
 
 Compile and link the exported `Program` JSON with `sched/link_program.py`:
-- Places `main` in section 0, appends the silicon-required `f7 r7, r0` (`0x0a02 0xff70`) halt before `[0x001F, 0x0001]`, packs `SubPlacement::Auto` subroutines tightly after the barrier, and patches every symbolic `call` / `jmp_abs` slot word to its exact 0-based `PRG` halfword address.
+- Schedules subroutines leaves-first to compute exact `clobbered_regs` masks, injects callee clobber intervals into callers, places `main` in section 0 with the silicon-required `f7 r7, r0` (`0x0a02 0xff70`) halt before `[0x001F, 0x0001]`, packs `SubPlacement::Auto` subroutines tightly after the barrier, and patches every symbolic `call` / `jmp_abs` slot word to its exact 0-based `PRG` halfword address.
 - Simulate the full multi-section program in Rust before touching silicon via `Interpreter::step_program(&prog, &mut state)`.
 
 ### Explicit Opt-In Mode (Strict Stock Matching & Resident Hooks)
 
 When matching a stock Roland segment or calling resident firmware entry points, opt in explicitly:
-- `prog.declare_extern_sub("res_5800", 0x5800)` — binds a fixed 16-bit absolute `PRG` halfword address (`CallTarget::Abs(0x5800)`).
+- `prog.define_reg_sub_with_abi("poly", RegAbi::custom(&[3], &[0], &[4]), SubPlacement::Auto, |k, args| ...)` — pins exact input/output/preserved registers (e.g. stock `seg 3` `r3 -> r0` preserving `r4`), composable with fused two-way `k.call_reg_if_else(cond, &poly_pos, &poly_neg, &[x])`.
+- `prog.declare_extern_sub("res_5800", 0x5800)` / `prog.declare_extern_reg_sub("ext_poly", 0x4481, abi, &[0, 5, 6])` — binds a fixed 16-bit absolute `PRG` halfword address (`CallTarget::Abs`).
 - `prog.define_sub_at("sec1_ring", SubPlacement::AtHw { prg_hw: 0x3d33 }, |k| { ... })` — pads with `0x0001` NOPs to land at an exact halfword address (or errors if already past it).
 - `prog.define_sub_at("sec1_ring", SubPlacement::Section { index: 1 }, |k| { ... })` — pins the subroutine to an explicit `0x001F`-delimited section.
 - `Cond::from_cc(CondCode(4))` — references a raw 5-bit hardware condition code directly (e.g. `k.call_if_else(Cond::from_cc(CondCode(4)), &res_5800, &sec1_ring)` emits verbatim `3b06 00a0 00a2 0812 3d33 5800`).

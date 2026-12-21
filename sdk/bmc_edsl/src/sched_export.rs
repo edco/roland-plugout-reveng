@@ -25,6 +25,8 @@ pub struct BlockProblemJson {
     pub live_in: Vec<u32>,
     pub live_out: Vec<u32>,
     pub pinned_regs: BTreeMap<u32, u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_regs: Vec<u8>,
     pub stock_cycles: Option<u32>,
 }
 
@@ -41,6 +43,8 @@ pub struct InstNodeJson {
     pub mul_units: u8,
     pub origin_bundle: Option<u32>,
     pub origin_regs: BTreeMap<u32, u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clobber_regs: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -245,11 +249,27 @@ pub fn export_kernel_bundle(
     }
 
     let (live_in_map, live_out_map) = compute_block_liveness(&work);
+    let forbidden_regs: Vec<u8> = work
+        .reg_abi
+        .as_ref()
+        .map(|a| a.preserve.clone())
+        .unwrap_or_default();
 
     for bi in 0..work.blocks.len() {
         let bid = work.blocks[bi].id;
-        let live_in = live_in_map.get(&bid).cloned().unwrap_or_default();
+        let mut live_in = live_in_map.get(&bid).cloned().unwrap_or_default();
         let live_out = live_out_map.get(&bid).cloned().unwrap_or_default();
+        let mut pinned = pinned_by_block.get(&bid).cloned().unwrap_or_default();
+
+        // Register-ABI subroutine entry: seed entry block `params` as `live_in` pinned to `abi.inputs`.
+        if bid == work.entry {
+            if let Some(abi) = &work.reg_abi {
+                for (&param, &reg) in work.blocks[bi].params.iter().zip(&abi.inputs) {
+                    live_in.insert(param.0);
+                    pinned.insert(param.0, reg);
+                }
+            }
+        }
 
         // 1a. Legalize unmatched fused `Op::Mac { w, -p1, +p2 }` nodes into two legal ops
         //     when `cfg.legalize_unmatched_mac` is enabled (default for natural math).
@@ -274,6 +294,16 @@ pub fn export_kernel_bundle(
             &mut next_inst,
         );
 
+        // 1a'. Legalize register-ABI call/ret fixed-register collisions (duplicated args,
+        //      args live past the call, or args already pinned to a different register).
+        legalize_reg_calls(
+            &mut work.blocks[bi],
+            &live_out,
+            &pinned,
+            &mut next_val,
+            &mut next_inst,
+        );
+
         // 1b. Sink unmodified LoadDirects right before their first consumer to cut register pressure.
         sink_readonly_loads(&mut work.blocks[bi], &live_out);
 
@@ -290,7 +320,6 @@ pub fn export_kernel_bundle(
         prune_dead_pure_insts(&mut work.blocks[bi], &live_out);
         spill_reports.push(report);
 
-        let pinned = pinned_by_block.get(&bid).cloned().unwrap_or_default();
         let prob = export_single_block(
             &work.name,
             &work.blocks[bi],
@@ -299,6 +328,7 @@ pub fn export_kernel_bundle(
             &live_in,
             &live_out,
             &pinned,
+            &forbidden_regs,
             &rules,
             cfg,
             &mut next_inst,
@@ -583,6 +613,7 @@ fn export_single_block(
     live_in: &BTreeSet<u32>,
     live_out: &BTreeSet<u32>,
     pinned_regs: &BTreeMap<u32, u8>,
+    forbidden_regs: &[u8],
     rules: &EmittableRules<'_>,
     cfg: &ExportConfig,
     next_inst: &mut u32,
@@ -679,6 +710,13 @@ fn export_single_block(
         };
         inst_meta.insert(inst.id.0, meta);
 
+        let clobber_regs = match &inst.op {
+            Op::Call { clobbers: Some(c), .. } | Op::CallIfElse { clobbers: Some(c), .. } => {
+                c.clone()
+            }
+            _ => Vec::new(),
+        };
+
         inst_nodes.push(InstNodeJson {
             inst_id: inst.id.0,
             inputs,
@@ -691,6 +729,7 @@ fn export_single_block(
             mul_units,
             origin_bundle,
             origin_regs: BTreeMap::new(),
+            clobber_regs,
         });
     }
 
@@ -755,6 +794,7 @@ fn export_single_block(
             mul_units: 0,
             origin_bundle: stock_cycles.map(|c| c.saturating_sub(1)),
             origin_regs: BTreeMap::new(),
+            clobber_regs: Vec::new(),
         });
 
         // `jmp` executes no earlier than any instruction in the block (and >= +2 after SetFlags;
@@ -764,7 +804,7 @@ fn export_single_block(
                 && matches!(inst.op, Op::SetFlags { .. } | Op::Opaque { .. });
             let is_ctrl = matches!(
                 inst.op,
-                Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+                Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. }
             );
             deps.push(DepEdgeJson {
                 src_inst: inst.id.0,
@@ -784,6 +824,7 @@ fn export_single_block(
         live_in: live_in.iter().copied().collect(),
         live_out: live_out.iter().copied().collect(),
         pinned_regs: pinned_regs.clone(),
+        forbidden_regs: forbidden_regs.to_vec(),
         stock_cycles,
     })
 }
@@ -811,27 +852,45 @@ fn enumerate_candidates(
             adj_regs: Vec::new(),
         }]),
 
-        Op::Call { .. } => Ok(vec![CandidateJson {
-            mnemonic: "call".into(),
-            unit: "C".into(),
-            uses_ref: false,
-            imm_byte_sizes: Vec::new(),
-            latency: 0,
-            rmw_pairs: Vec::new(),
-            fixed_regs: Vec::new(),
-            adj_regs: Vec::new(),
-        }]),
+        Op::Call { args, arg_regs, ret_regs, .. } => {
+            let mut fixed_regs = Vec::with_capacity(args.len() + inst.results.len());
+            for (v, &r) in args.iter().zip(arg_regs) {
+                fixed_regs.push((v.0, vec![r]));
+            }
+            for (v, &r) in inst.results.iter().zip(ret_regs) {
+                fixed_regs.push((v.0, vec![r]));
+            }
+            Ok(vec![CandidateJson {
+                mnemonic: "call".into(),
+                unit: "C".into(),
+                uses_ref: false,
+                imm_byte_sizes: Vec::new(),
+                latency: 0,
+                rmw_pairs: Vec::new(),
+                fixed_regs,
+                adj_regs: Vec::new(),
+            }])
+        }
 
-        Op::CallIfElse { .. } => Ok(vec![CandidateJson {
-            mnemonic: "call_if_else".into(),
-            unit: "C".into(),
-            uses_ref: false,
-            imm_byte_sizes: Vec::new(),
-            latency: 0,
-            rmw_pairs: Vec::new(),
-            fixed_regs: Vec::new(),
-            adj_regs: Vec::new(),
-        }]),
+        Op::CallIfElse { args, arg_regs, ret_regs, .. } => {
+            let mut fixed_regs = Vec::with_capacity(args.len() + inst.results.len());
+            for (v, &r) in args.iter().zip(arg_regs) {
+                fixed_regs.push((v.0, vec![r]));
+            }
+            for (v, &r) in inst.results.iter().zip(ret_regs) {
+                fixed_regs.push((v.0, vec![r]));
+            }
+            Ok(vec![CandidateJson {
+                mnemonic: "call_if_else".into(),
+                unit: "C".into(),
+                uses_ref: false,
+                imm_byte_sizes: Vec::new(),
+                latency: 0,
+                rmw_pairs: Vec::new(),
+                fixed_regs,
+                adj_regs: Vec::new(),
+            }])
+        }
 
         Op::TailCall { .. } => Ok(vec![CandidateJson {
             mnemonic: "jmp_abs".into(),
@@ -844,16 +903,23 @@ fn enumerate_candidates(
             adj_regs: Vec::new(),
         }]),
 
-        Op::Ret => Ok(vec![CandidateJson {
-            mnemonic: "ret".into(),
-            unit: "C".into(),
-            uses_ref: false,
-            imm_byte_sizes: Vec::new(),
-            latency: 0,
-            rmw_pairs: Vec::new(),
-            fixed_regs: Vec::new(),
-            adj_regs: Vec::new(),
-        }]),
+        Op::Ret { values, ret_regs } => {
+            let fixed_regs: Vec<(u32, Vec<u8>)> = values
+                .iter()
+                .zip(ret_regs)
+                .map(|(v, &r)| (v.0, vec![r]))
+                .collect();
+            Ok(vec![CandidateJson {
+                mnemonic: "ret".into(),
+                unit: "C".into(),
+                uses_ref: false,
+                imm_byte_sizes: Vec::new(),
+                latency: 0,
+                rmw_pairs: Vec::new(),
+                fixed_regs,
+                adj_regs: Vec::new(),
+            }])
+        }
 
         Op::Opaque { tag, .. } => Ok(vec![CandidateJson {
             mnemonic: format!("opaque:{tag}"),
@@ -1678,7 +1744,7 @@ fn build_dep_edges(
                 for r in flag_reads[gi].drain(..) { add_edge(r, id, 1, None); }
                 flag_write[gi] = Some(id);
             }
-            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. }
             | Op::Opaque { .. } => {
                 // Full barrier against all prior tracked state.
                 for bt in &mut banks {
@@ -1866,7 +1932,7 @@ fn op_family_hint(op: &Op, candidates: &[CandidateJson]) -> String {
         | Op::Dsp6EnvWrite { .. } => "transfer".into(),
         Op::SetHReg { .. } => "hreg".into(),
         Op::SetFlags { .. } => "cond".into(),
-        Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret => "jmp".into(),
+        Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. } => "jmp".into(),
         Op::Mac { .. } => "mac".into(),
         Op::DivSeed { .. }
         | Op::RecipSeed(_)
@@ -2016,10 +2082,10 @@ fn build_inst_meta(
     }
 
     let (call_target, call_false_target, call_cond_cc, final_cond_negate) = match &inst.op {
-        Op::Call { target } | Op::TailCall { target } => {
+        Op::Call { target, .. } | Op::TailCall { target } => {
             (Some(CallTargetJson::from(target)), None, None, cond_negate)
         }
-        Op::CallIfElse { cond, on_true, on_false } => (
+        Op::CallIfElse { cond, on_true, on_false, .. } => (
             Some(CallTargetJson::from(on_true)),
             Some(CallTargetJson::from(on_false)),
             Some(cond.cc.0),
@@ -2178,14 +2244,21 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
             for op in inputs { c |= rw_op(op, f, t); }
             c
         }
+        Op::Call { args, .. } | Op::CallIfElse { args, .. } => {
+            let mut c = false;
+            for v in args { c |= rw_val(v, f, t); }
+            c
+        }
+        Op::Ret { values, .. } => {
+            let mut c = false;
+            for v in values { c |= rw_val(v, f, t); }
+            c
+        }
         Op::LoadDirect(_)
         | Op::LoadIndexed { .. }
         | Op::SetFlags { .. }
         | Op::ReadF5 { .. }
-        | Op::Call { .. }
-        | Op::CallIfElse { .. }
         | Op::TailCall { .. }
-        | Op::Ret
         | Op::Nop => false,
     }
 }
@@ -2474,7 +2547,7 @@ fn sink_readonly_loads(blk: &mut Block, live_out: &BTreeSet<u32>) {
             Op::StoreDirect { addr: MemRef::Sym { .. }, .. } => true,
             Op::StoreIndexed { bank, .. } | Op::StoreRegIndirect { bank, .. } => *bank == addr.bank,
             Op::TapRequest { .. } => addr.bank == MemBank::Bank2,
-            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. }
             | Op::Opaque { .. } => true,
             _ => false,
         });
@@ -2545,8 +2618,17 @@ fn spill_live_across_calls(
     let mut all_rewrites: Vec<(u32, u32)> = Vec::new();
     let mut i = 0usize;
     while i < blk.insts.len() {
-        let is_call = matches!(blk.insts[i].op, Op::Call { .. } | Op::CallIfElse { .. });
-        if !is_call {
+        // Only eagerly spill live values across non-register-ABI calls (void / Bank-1 frame).
+        // Register-ABI calls (`args` / `ret_regs` / `clobbers`) use exact callee clobber intervals
+        // in `cpsat_sched.py` so untouched registers remain live across calls with zero spills!
+        let needs_eager_spill = match &blk.insts[i].op {
+            Op::Call { args, ret_regs, clobbers, .. }
+            | Op::CallIfElse { args, ret_regs, clobbers, .. } => {
+                args.is_empty() && ret_regs.is_empty() && clobbers.is_none()
+            }
+            _ => false,
+        };
+        if !needs_eager_spill {
             i += 1;
             continue;
         }
@@ -2653,6 +2735,173 @@ fn spill_live_across_calls(
         i += n_pre + 1 + n_post;
     }
     Ok(all_rewrites)
+}
+
+/// Insert `Op::Mov` copies for register-ABI call arguments or return values that would
+/// otherwise conflict on `fixed_regs` (duplicated SSA arg, arg live past the call, or arg
+/// already pinned to a different register).
+fn legalize_reg_calls(
+    blk: &mut Block,
+    live_out: &BTreeSet<u32>,
+    pinned: &BTreeMap<u32, u8>,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) {
+    let mut i = 0usize;
+    while i < blk.insts.len() {
+        let mut copies: Vec<(usize, ValueId)> = Vec::new();
+        match &blk.insts[i].op {
+            Op::Call { args, arg_regs, .. } | Op::CallIfElse { args, arg_regs, .. }
+                if !args.is_empty() =>
+            {
+                let mut used_after: BTreeSet<u32> = live_out.clone();
+                for inst in &blk.insts[(i + 1)..] {
+                    for v in inst_reads(inst) {
+                        used_after.insert(v);
+                    }
+                }
+                let mut seen: BTreeSet<u32> = BTreeSet::new();
+                for (k, (&arg, &reg)) in args.iter().zip(arg_regs).enumerate() {
+                    let dup = !seen.insert(arg.0);
+                    let live_past = used_after.contains(&arg.0);
+                    let pin_conflict = pinned.get(&arg.0).map_or(false, |&pr| pr != reg);
+                    if dup || live_past || pin_conflict {
+                        copies.push((k, arg));
+                    }
+                }
+            }
+            Op::Ret { values, ret_regs } if !values.is_empty() => {
+                let mut seen: BTreeSet<u32> = BTreeSet::new();
+                for (k, (&val, &reg)) in values.iter().zip(ret_regs).enumerate() {
+                    let dup = !seen.insert(val.0);
+                    let pin_conflict = pinned.get(&val.0).map_or(false, |&pr| pr != reg);
+                    if dup || pin_conflict {
+                        copies.push((k, val));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if copies.is_empty() {
+            i += 1;
+            continue;
+        }
+        let mut movs = Vec::with_capacity(copies.len());
+        let mut repls = Vec::with_capacity(copies.len());
+        for (idx, orig) in copies {
+            let fresh = ValueId(*next_val);
+            *next_val += 1;
+            let mov_id = InstId(*next_inst);
+            *next_inst += 1;
+            movs.push(Inst {
+                id: mov_id,
+                results: vec![fresh],
+                pred: None,
+                op: Op::Mov(Operand::Val(orig)),
+                origin: None,
+            });
+            repls.push((idx, fresh));
+        }
+        let n_mov = movs.len();
+        match &mut blk.insts[i].op {
+            Op::Call { args, .. } | Op::CallIfElse { args, .. } => {
+                for (idx, fresh) in repls {
+                    args[idx] = fresh;
+                }
+            }
+            Op::Ret { values, .. } => {
+                for (idx, fresh) in repls {
+                    values[idx] = fresh;
+                }
+            }
+            _ => {}
+        }
+        let tail = blk.insts.split_off(i);
+        blk.insts.extend(movs);
+        blk.insts.extend(tail);
+        i += n_mov + 1;
+    }
+
+    // Output-side legalization: if a register-ABI call's result `res` is still used after a
+    // LATER call in the same block (or in `live_out`), copy `res` immediately after the call
+    // via `Op::Mov` so `res` occupies its fixed `ret_reg` for 1 cycle and the copy can live
+    // safely in any callee-preserved register across later calls.
+    let mut i = 0usize;
+    while i < blk.insts.len() {
+        let is_reg_call_with_res = matches!(
+            &blk.insts[i].op,
+            Op::Call { ret_regs, .. } | Op::CallIfElse { ret_regs, .. } if !ret_regs.is_empty()
+        );
+        if !is_reg_call_with_res {
+            i += 1;
+            continue;
+        }
+        let next_call = ((i + 1)..blk.insts.len()).find(|&j| {
+            matches!(blk.insts[j].op, Op::Call { .. } | Op::CallIfElse { .. })
+        });
+        let Some(nc) = next_call else {
+            i += 1;
+            continue;
+        };
+        let mut used_past_next_call: BTreeSet<u32> = live_out.clone();
+        for inst in &blk.insts[nc..] {
+            for v in inst_reads(inst) {
+                used_past_next_call.insert(v);
+            }
+        }
+        let mut out_movs = Vec::new();
+        let mut rewrites = Vec::new();
+        for &res in &blk.insts[i].results {
+            if used_past_next_call.contains(&res.0) {
+                let fresh = ValueId(*next_val);
+                *next_val += 1;
+                let mov_id = InstId(*next_inst);
+                *next_inst += 1;
+                out_movs.push(Inst {
+                    id: mov_id,
+                    results: vec![fresh],
+                    pred: None,
+                    op: Op::Mov(Operand::Val(res)),
+                    origin: None,
+                });
+                rewrites.push((res.0, fresh.0));
+            }
+        }
+        if out_movs.is_empty() {
+            i += 1;
+            continue;
+        }
+        let n_out = out_movs.len();
+        let tail = blk.insts.split_off(i + 1);
+        blk.insts.extend(out_movs);
+        let after_start = blk.insts.len();
+        blk.insts.extend(tail);
+        for inst in &mut blk.insts[after_start..] {
+            for &(old_v, new_v) in &rewrites {
+                rewrite_inst_val(inst, old_v, new_v);
+            }
+        }
+        match &mut blk.term {
+            Terminator::Jump(t) => {
+                for a in &mut t.args {
+                    if let Some(&(_, nv)) = rewrites.iter().find(|&&(ov, _)| ov == a.0) {
+                        *a = ValueId(nv);
+                    }
+                }
+            }
+            Terminator::Branch { if_true, if_false, .. } => {
+                for t in [if_true, if_false] {
+                    for a in &mut t.args {
+                        if let Some(&(_, nv)) = rewrites.iter().find(|&&(ov, _)| ov == a.0) {
+                            *a = ValueId(nv);
+                        }
+                    }
+                }
+            }
+            Terminator::Return => {}
+        }
+        i += 1 + n_out;
+    }
 }
 
 /// Remove dead pure `LoadDirect` / `Mov` instructions left behind after Stage A rematerialization.
