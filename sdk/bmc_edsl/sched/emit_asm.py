@@ -46,6 +46,7 @@ def pack_bundle_slots(
     bundle: dict[str, Any],
     inst_meta: dict[int, dict[str, Any]],
     table: Any,
+    flag_src_by_dst: dict[int, int] | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], bool]:
     """
     Assign non-overlapping slot indices and byte offsets for one scheduled bundle.
@@ -222,6 +223,19 @@ def pack_bundle_slots(
 
     # 1-based non-cond op index in emitted order (M/A/B -> C -> T).
     op_1based = 0
+    # Precompute 1-based unit positions (matching `asm.py`'s `ops` order) so `setflags`
+    # latches the exact co-scheduled producer unit (not hardcoded unit 1).
+    unit_pos_by_iid: dict[int, int] = {}
+    cmp_pos: int | None = None
+    _pos = 0
+    for o in ops:
+        if o["mnemonic"] == "noop":
+            continue
+        _pos += 1
+        unit_pos_by_iid[o["inst_id"]] = _pos
+        if o["mnemonic"] == "cmp":
+            cmp_pos = _pos
+
     for o in ops:
         iid = o["inst_id"]
         meta = inst_meta[iid]
@@ -240,8 +254,17 @@ def pack_bundle_slots(
             else:
                 sf.append(op_1based)
 
+        flag_unit_idx = 1
+        if mnem == "setflags":
+            src_iid = (flag_src_by_dst or {}).get(iid)
+            if src_iid is not None and src_iid in unit_pos_by_iid:
+                flag_unit_idx = unit_pos_by_iid[src_iid]
+            elif cmp_pos is not None:
+                flag_unit_idx = cmp_pos
+
         tok = format_unit_tokens(
-            o, meta, eff_imms_by_op[iid], ref_slots.get(iid), jmp_slots.get(iid), assigned_bytes, table
+            o, meta, eff_imms_by_op[iid], ref_slots.get(iid), jmp_slots.get(iid), assigned_bytes, table,
+            flag_unit_idx=flag_unit_idx,
         )
         if o["unit"] in ("M", "A", "B"):
             compute_strs.append(tok)
@@ -272,6 +295,7 @@ def format_unit_tokens(
     jmp_slot: int | None,
     assigned_bytes: dict[tuple[int, str], int],
     table: Any,
+    flag_unit_idx: int = 1,
 ) -> str:
     mnem = op["mnemonic"]
     iid = op["inst_id"]
@@ -379,6 +403,30 @@ def format_unit_tokens(
         y_val = k + (1 if mnem == "pow2" else 17)
         return f"{mnem} {fmt_reg(out_regs[0])}, {y_val}"
 
+    # `mac_p1p2c0y` / `mac_p1p2wp2c0y` have `shows: ['D', 'X', 'Y', 'Z', 'C', 'W']` with
+    # inert free `C` (emit `r0`) while IR `in_regs` order is `[X, Y, W, Z]` (or `[X, W, Z]`
+    # if `Y` is immediate, etc.). Bind by field name directly!
+    if mnem in ("mac_p1p2c0y", "mac_p1p2wp2c0y"):
+        reg_map: dict[str, tuple[int, bool]] = {}
+        cur = 0
+        for fn in ("X", "Y", "W", "Z"):
+            if fn not in imms_by_field and cur < len(in_regs):
+                reg_map[fn] = (in_regs[cur], in_neg[cur] if cur < len(in_neg) else False)
+                cur += 1
+        tokens = []
+        for fname in shown:
+            if fname == "D":
+                tokens.append(fmt_reg(out_regs[0]))
+            elif fname == "C":
+                tokens.append("r0")
+            elif fname in imms_by_field:
+                im = imms_by_field[fname]
+                tokens.append(fmt_raw_imm(im["raw"], im["bits"], assigned_bytes[(iid, fname)]))
+            else:
+                r, neg = reg_map[fname]
+                tokens.append(fmt_reg(r, neg))
+        return f"{mnem} " + ", ".join(tokens)
+
     in_cursor = 0
     tokens: list[str] = []
     for fname in shown:
@@ -421,7 +469,7 @@ def format_unit_tokens(
         elif mnem == "setflags" and fname == "Y":
             # 1-based unit slot of the co-scheduled producer/cmp in this bundle (live-verified
             # DSP5 2026-12-21: `99b0` reads zero/nothing; `99b1` latches unit 1's flags).
-            tokens.append("1")
+            tokens.append(str(flag_unit_idx))
         elif (unused_x or mnem == "cmp") and fname == "X":
             tokens.append("r0")
         else:
@@ -437,6 +485,7 @@ def emit_kernel(
     blocks: list[dict[str, Any]],
     inst_meta: dict[int, dict[str, Any]],
     prg_base_word: int = 0,
+    flag_src_by_dst: dict[int, int] | None = None,
 ) -> dict[str, Any]:
     """Two-pass emitter: Pass 1 fixes per-block word offsets; Pass 2 patches jumps & assembles."""
     table = dsp_isa.Table.load(quarantine="off")
@@ -451,7 +500,9 @@ def emit_kernel(
         block_start_word[b_idx] = cur_word
         entries = []
         for bundle in blk["bundles"]:
-            text, pokes, calls, delay_nop = pack_bundle_slots(bundle, inst_meta, table)
+            text, pokes, calls, delay_nop = pack_bundle_slots(
+                bundle, inst_meta, table, flag_src_by_dst=flag_src_by_dst
+            )
             if text == "__NOP_0001__":
                 entries.append((text, cur_word, pokes, calls, 1, False))
                 cur_word += 1
@@ -535,7 +586,15 @@ def main() -> int:
 
     blocks = sched["blocks"] if "blocks" in sched else [sched]
     inst_meta = {int(k): v for k, v in bundle["inst_meta"].items()}
-    result = emit_kernel(blocks, inst_meta, prg_base_word=args.prg_base)
+    flag_src_by_dst = {
+        int(d["dst_inst"]): int(d["src_inst"])
+        for blk in bundle.get("blocks", ())
+        for d in blk.get("deps", ())
+        if d.get("exact_delta") == 0
+    }
+    result = emit_kernel(
+        blocks, inst_meta, prg_base_word=args.prg_base, flag_src_by_dst=flag_src_by_dst
+    )
 
     payload = json.dumps(result, indent=2)
     if args.out:

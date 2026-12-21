@@ -104,6 +104,18 @@ def load_certified_classes(isa_path: Path) -> list[CertifiedClass]:
         c_cnt = prefix.count("C")
         if m_cnt != n_cnt:
             continue
+        # Silicon traps (`core_architecture.md` §4.4, live-confirmed on DSP5):
+        # 1. BMC DSP has 2 A/M pipes and 2 B pipes; classes with 3+ A/M slots (`AAA*`,
+        #    `MAA*`, `MMA*`, `MMM*`, e.g. `0x56c` `AAACCTT`) or 3+ B slots (`BBB*`)
+        #    corrupt/drop compute ops on silicon (live-confirmed on DSP5: `0x56c`
+        #    `addxy r0 | mov r1,#0 | mov r7,#0` zeroes `r0` and drops `mov r7,#0`).
+        # 2. Classes with 3+ total compute ops (A/B/M) and a single C slot (`0x240`,
+        #    `0x2C8`, `0x566`, `0x570`, `0x572`, `0x574`, `0x598`, `0x59E`) cancel ops
+        #    or drop `hset` (`40TY`) in the C slot on silicon (`b3ce` hset h5 -> 0.0).
+        if a_cnt + m_cnt >= 3 or b_cnt >= 3:
+            continue
+        if (a_cnt + b_cnt + m_cnt) >= 3 and c_cnt == 1:
+            continue
 
         unit_words = a_cnt + b_cnt + 2 * m_cnt + t_cnt + c_cnt
         has_cert = status in ("exact", "measured") or any(
@@ -340,12 +352,10 @@ def _find_class_for_bundle(
 def _bank_port_cap(bank: int, is_write: bool) -> int:
     """Silicon-verified per-cycle port cap per bank/direction.
     - Bank 4 (MXM, 8000..9FFF): <= 1 read and <= 1 write/cycle (live-verified DSP2; 1R+1W allowed)
-    - Bank 5 (DPC, A000..BFFF): <= 1 read/cycle (live-verified DSP4/5)
+    - Bank 5 (DPC, A000..BFFF): <= 1 read and <= 1 write/cycle (2+ stores drop both; operation_uses.md)
     - Other banks (0/1/2/3/6): <= 2 reads and <= 2 writes/cycle
     """
-    if bank == 4:
-        return 1
-    if bank == 5 and not is_write:
+    if bank in (4, 5):
         return 1
     return 2
 
@@ -501,7 +511,7 @@ def list_schedule_block(
             ):
                 return False
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = 0
             n_non_r_mac_c = 0
             cc_true: dict[int, int] = defaultdict(int)
             cc_false: dict[int, int] = defaultdict(int)
@@ -511,10 +521,12 @@ def list_schedule_block(
                 cand = prob.insts[m].candidates[chosen_cand[m]]
                 if cand.mnemonic == "expsplit":
                     n_expsplit += 1
-                if cand.mnemonic in ("min", "max"):
+                if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf"):
                     n_minmax += 1
                 if cand.mnemonic == "hset":
                     n_hset += 1
+                if cand.mnemonic == "setflags":
+                    n_setflags += 1
                 if cand.unit in UNITS:
                     unit_counts[UNITS.index(cand.unit)] += (
                         _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -546,7 +558,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -718,7 +730,7 @@ def _inorder_schedule_block(
                 ):
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = n_setflags = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
                 bank_ports: dict[tuple[int, bool], int] = defaultdict(int)
@@ -726,8 +738,12 @@ def _inorder_schedule_block(
                     cand = prob.insts[m].candidates[chosen_cand[m]]
                     if cand.mnemonic == "expsplit":
                         n_expsplit += 1
+                    if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf"):
+                        n_minmax += 1
                     if cand.mnemonic == "hset":
                         n_hset += 1
+                    if cand.mnemonic == "setflags":
+                        n_setflags += 1
                     if cand.unit in UNITS:
                         unit_counts[UNITS.index(cand.unit)] += (
                             _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -758,7 +774,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -1150,9 +1166,7 @@ def schedule_block_cpsat(
         }
         for r in inst.clobber_regs:
             if 0 <= r < NUM_REGS and r not in out_fixed:
-                clob_end = model.NewIntVar(1, horizon + 1, f"cend_{i}_{r}")
-                model.Add(clob_end == cycle[i] + 1)
-                iv = model.NewIntervalVar(cycle[i], 1, clob_end, f"clob_{i}_{r}")
+                iv = model.NewFixedSizeIntervalVar(cycle[i], 1, f"clob_{i}_{r}")
                 intervals_by_reg[r].append(iv)
 
     for r in range(NUM_REGS):
@@ -1228,13 +1242,13 @@ def schedule_block_cpsat(
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic == "expsplit"
     ]
-    # Silicon law (DSP0 2026-12-21): dual-issue `min|min`/`max|max` reads `rD` instead of `rX`
-    # when `rD != rX`, so allow at most 1 `min`/`max` per cycle.
+    # Silicon law (DSP0 2026-12-21, DSP5 2026-12-22): dual-issue `min|min`/`max|max`
+    # and `absy|absy` corrupt/zero outputs on silicon, so allow at most 1 per cycle.
     minmax_cands: list[tuple[int, int]] = [
         (i, k)
         for i, inst in enumerate(prob.insts)
         for k, cand in enumerate(inst.candidates)
-        if cand.mnemonic in ("min", "max")
+        if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf")
     ]
     # Corpus & class-table law (0/1567 stock segments dual-issue `hset`; no `CCTT` class):
     # allow at most 1 `hset` per cycle.
@@ -1243,6 +1257,12 @@ def schedule_block_cpsat(
         for i, inst in enumerate(prob.insts)
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic == "hset"
+    ]
+    setflags_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic == "setflags"
     ]
 
     ref_cands: list[tuple[int, int]] = []
@@ -1304,11 +1324,13 @@ def schedule_block_cpsat(
             t_terms = [exec_at[i][t] for i in insts_by_cc_true.get(cc, ()) if t in exec_at[i]]
             f_terms = [exec_at[i][t] for i in insts_by_cc_false.get(cc, ()) if t in exec_at[i]]
             if t_terms or f_terms:
-                need_cc = model.NewIntVar(0, max(len(t_terms), len(f_terms)), f"cc_{cc}_{t}")
-                if t_terms:
-                    model.Add(need_cc >= sum(t_terms))
-                if f_terms:
-                    model.Add(need_cc >= sum(f_terms))
+                hi = max(len(t_terms), len(f_terms))
+                need_cc = model.NewIntVar(0, hi, f"cc_{cc}_{t}")
+                t_sum = model.NewIntVar(0, len(t_terms), f"cct_{cc}_{t}")
+                f_sum = model.NewIntVar(0, len(f_terms), f"ccf_{cc}_{t}")
+                model.Add(t_sum == (sum(t_terms) if t_terms else 0))
+                model.Add(f_sum == (sum(f_terms) if f_terms else 0))
+                model.AddMaxEquality(need_cc, [t_sum, f_sum])
                 c_terms.append(need_cc)
         model.Add((sum(c_terms) if c_terms else 0) == caps_t[4])
 
@@ -1343,10 +1365,15 @@ def schedule_block_cpsat(
         if len(mm_terms) > 1:
             model.Add(sum(mm_terms) <= 1)
 
-        # Corpus & class-table law: at most 1 `hset` per cycle (avoids invalid `CCTT`).
+        # Corpus & class-table law: at most 1 `hset` per cycle, and never co-scheduled
+        # with `setflags` (live-confirmed on DSP5: `b3ce` and `a50c` drop `hset` when
+        # packed with `cmp` + `setflags`).
         hset_terms = [exec_cand[i][k][t] for i, k in hset_cands if t in exec_cand[i][k]]
+        sf_terms = [exec_cand[i][k][t] for i, k in setflags_cands if t in exec_cand[i][k]]
         if len(hset_terms) > 1:
             model.Add(sum(hset_terms) <= 1)
+        if hset_terms and sf_terms:
+            model.Add(sum(hset_terms) + sum(sf_terms) <= 1)
 
         # Slot-array prefix words: MAC `N` words + ref words + jmp words.
         mac_terms = [exec_cand[i][k][t] for i, k in unit_cands["M"] if t in exec_cand[i][k]]
@@ -1439,7 +1466,13 @@ def schedule_block_cpsat(
     if random_seed is not None:
         solver.parameters.random_seed = random_seed
 
-    status = solver.Solve(model)
+    try:
+        status = solver.Solve(model)
+    except IndexError:
+        # Work around OR-Tools 9.15 CP-SAT presolve `absl::btree_map::at` bug
+        # on mixed fixed/optional intervals in `AddNoOverlap`.
+        solver.parameters.cp_model_presolve = False
+        status = solver.Solve(model)
     status_name = solver.StatusName(status)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         if ls_fallback is not None:

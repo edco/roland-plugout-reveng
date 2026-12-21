@@ -126,16 +126,30 @@ def _compile_kernel_bundle(
     classes: list[Any],
     sub_clobbers: dict[str, set[int]],
     time_limit_s: float = 5.0,
+    mode: str = "auto",
+    window_time_s: float | None = None,
 ) -> tuple[dict[str, Any], set[int]]:
     patched = _inject_clobbers(bundle, sub_clobbers)
     sched_blocks = cpsat_sched.schedule_kernel_blocks(
-        patched["blocks"], classes, time_limit_s=time_limit_s
+        patched["blocks"],
+        classes,
+        mode=mode,
+        time_limit_s=time_limit_s,
+        window_time_s=window_time_s,
     )
     for raw_blk, sb in zip(patched["blocks"], sched_blocks):
         if raw_blk.get("insts") and sb.get("status") == "INFEASIBLE":
             raise RuntimeError(f"scheduler returned INFEASIBLE for block {raw_blk['name']!r}")
     inst_meta = {int(k): v for k, v in patched["inst_meta"].items()}
-    emitted = emit_asm.emit_kernel(sched_blocks, inst_meta, prg_base_word=0)
+    flag_src_by_dst = {
+        int(d["dst_inst"]): int(d["src_inst"])
+        for blk in patched.get("blocks", ())
+        for d in blk.get("deps", ())
+        if d.get("exact_delta") == 0
+    }
+    emitted = emit_asm.emit_kernel(
+        sched_blocks, inst_meta, prg_base_word=0, flag_src_by_dst=flag_src_by_dst
+    )
     written = _compute_written_regs(sched_blocks, inst_meta, sub_clobbers)
     return emitted, written
 
@@ -145,6 +159,8 @@ def link_program(
     prg_base_word: int = 0,
     time_limit_s: float = 5.0,
     verify_disasm: bool = True,
+    mode: str = "auto",
+    window_time_s: float | None = None,
 ) -> dict[str, Any]:
     """Schedule, emit, place, and relocate a full multi-section `ExportedProgram`."""
     isa_path = RPR_ROOT / "asm" / "isa.json"
@@ -155,11 +171,17 @@ def link_program(
     sub_clobbers: dict[str, set[int]] = {}
     sub_emitted: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for sub in _topo_order_subs(prog.get("subs", [])):
-        em, clob = _compile_kernel_bundle(sub["bundle"], classes, sub_clobbers, time_limit_s=time_limit_s)
+        em, clob = _compile_kernel_bundle(
+            sub["bundle"], classes, sub_clobbers, time_limit_s=time_limit_s,
+            mode=mode, window_time_s=window_time_s,
+        )
         sub_emitted[sub["name"]] = (sub["placement"], em)
         sub_clobbers[sub["name"]] = clob
 
-    main_emitted, _ = _compile_kernel_bundle(prog["main"], classes, sub_clobbers, time_limit_s=time_limit_s)
+    main_emitted, _ = _compile_kernel_bundle(
+        prog["main"], classes, sub_clobbers, time_limit_s=time_limit_s,
+        mode=mode, window_time_s=window_time_s,
+    )
 
     # 2. Group units into ordered sections + explicit `at_hw` items.
     sections: dict[int, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
@@ -293,11 +315,19 @@ def main() -> int:
     ap.add_argument("--program", type=Path, required=True, help="ExportedProgram JSON")
     ap.add_argument("--prg-base", type=int, default=0, help="0-based PRG halfword base offset")
     ap.add_argument("--time-limit", type=float, default=5.0, help="Per-block CP-SAT time limit (s)")
+    ap.add_argument("--mode", choices=("auto", "rolling", "list", "cpsat"), default="auto", help="Scheduler mode")
+    ap.add_argument("--window-time", type=float, default=None, help="Per-window time limit for rolling mode (s)")
     ap.add_argument("--out", type=Path, help="Output linked .asm.json path")
     args = ap.parse_args()
 
     prog = json.loads(args.program.read_text(encoding="utf-8"))
-    linked = link_program(prog, prg_base_word=args.prg_base, time_limit_s=args.time_limit)
+    linked = link_program(
+        prog,
+        prg_base_word=args.prg_base,
+        time_limit_s=args.time_limit,
+        mode=args.mode,
+        window_time_s=args.window_time,
+    )
     payload = json.dumps(linked, indent=2)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

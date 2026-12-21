@@ -1895,6 +1895,7 @@ hreg = 6
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5"
+policy = "lift_only" # mnemonic collides with mode=218 load in asm.py
 [rules.selector]
 when_eq = { mode = 222 }
 when_cmp = { R = "ge8" }
@@ -1925,6 +1926,7 @@ hreg = 7
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5h7"
+policy = "lift_only" # mnemonic collides with mode=219 load in asm.py; emit uses stb5h7_db
 [rules.selector]
 when_eq = { mode = 223 }
 when_cmp = { R = "ge8" }
@@ -1939,8 +1941,7 @@ hreg = 7
 
 [[rules]]
 family = "transfer"
-mnemonic = "stb5h7_db"
-policy = "lift_only" # alternate mode 0xdb store encoding
+mnemonic = "stb5h7_db" # unambiguous mode=219 (R>=8) Bank-5 h7-indexed store (DSP5-verified)
 [rules.action]
 kind = "map"
 op = "store_indexed"
