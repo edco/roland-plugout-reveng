@@ -191,6 +191,9 @@ Consequences for a compiler: **data-dependent control is possible**: compute (or
 group, one instruction of distance, then a C word picks which op of an instruction runs (e.g. `x12`: skip op 1 if
 true, op 2 if false) or whether a **jump** (§5.4b) is taken: if/else, switch, and loops (backward jumps).
 
+* **`cond 0, 10, 0 | cond 0, 10, 2 | cond 4, 1, 2` + `.slot @0 0x3d33` (measured 2026-12-21, live DSP5, `stock:42` `b1404`/`b1418`/`b1468`/`b1477`):**
+  Headers `0x7508` (`cls=0x3a8`), `0x3b06` (`cls=0x1d8`), and `0xe10a` (`cls=0x708`) carry operand triple `0x00a0 0x00a2 0x0812` wrapping an undecoded `.slot @0 0x3d33` + `0x5800`/`0x5000`/`0x5a00`/`0x5e00` pair after `h7`/`h6`/`h5`/`h4` descriptor setup. Standalone on DSP5, even in the `107`-hw window `b1400..b1412`, this stalls/zeroes the entire frame (`0/7` nz). Redirecting `st [0x2002] -> [0x24ff]`, zeroing `0x3d33/0x5800`, or neutralizing `0x00a2` alone still stalls (`0/7`). Replacing **either** `0x00a0 -> 0x00e8` or `0x0812 -> 0x00e8` (or both) frees the frame in place with `7/7` non-zero outputs (`0x2002=0.3574`, `0x2003=0.4805`, `0x211e=0.4766`).
+
 ## 9. Transfers and memory
 
 * Load: `rR ← mem[slot]`; store: `mem[slot] ← r(R−8)` with mode `fe` **[exact]**.
