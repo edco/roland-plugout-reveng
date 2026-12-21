@@ -513,16 +513,22 @@ impl<H: HardwareHooks> Interpreter<H> {
             Op::StoreDirect { addr: MemRef::Sym { .. }, .. } => {
                 panic!("Interpreter requires linked MemRef::Fixed addresses (run DspSystem::link first)")
             }
-            Op::LoadIndexed { bank, hreg, offset } => {
+            Op::LoadIndexed { bank, hreg, offset, post_inc } => {
                 let base = state.hregs[hreg.index()].to_index_16384();
                 let idx = (base + (*offset as i32)).clamp(0, 0x1FFF) as u16;
                 set1!(state.read_mem(MemAddr { bank: *bank, offset: idx }));
+                if *post_inc {
+                    state.hregs[hreg.index()] = state.hregs[hreg.index()].add_index_16384(1);
+                }
             }
-            Op::StoreIndexed { bank, hreg, offset, val } => {
+            Op::StoreIndexed { bank, hreg, offset, val, post_inc } => {
                 let base = state.hregs[hreg.index()].to_index_16384();
                 let idx = (base + (*offset as i32)).clamp(0, 0x1FFF) as u16;
                 let v = self.eval_operand(*val, kernel, state, vals)?;
                 state.write_mem(MemAddr { bank: *bank, offset: idx }, v);
+                if *post_inc {
+                    state.hregs[hreg.index()] = state.hregs[hreg.index()].add_index_16384(1);
+                }
             }
             Op::LoadRegIndirect { bank, addr } => {
                 let idx = vals[addr.0 as usize].to_index_16384().clamp(0, 0x1FFF) as u16;

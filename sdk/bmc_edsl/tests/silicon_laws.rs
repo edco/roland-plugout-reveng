@@ -586,3 +586,48 @@ fn law17_mac_p1p2_w_multiplies_c_p6() {
         "only the register-coefficient mac_p1p2* rules are w_mul_c = true"
     );
 }
+
+#[test]
+fn bank2_indexed_post_inc_matches_dsp5_silicon() {
+    // DSP5-B2IDX 2026-12-21:
+    //   stb2_8a (0x8a): B2[h6 + Y] <- r, no post-inc
+    //   stb2_8c (0x8c): B2[h4 + Y] <- r; h4 += 1 (word slot)
+    let k = build_kernel("b2idx_postinc", |kb| {
+        kb.set_hreg(HReg::H6, DspWord::ZERO.add_index_16384(1));
+        kb.store_indexed(MemBank::Bank2, HReg::H6, 0, w(1.5));
+        kb.store_indexed(MemBank::Bank2, HReg::H6, 0, w(2.5));
+
+        kb.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(1));
+        kb.store_indexed_post_inc(MemBank::Bank2, HReg::H4, 0, w(1.5));
+        kb.store_indexed_post_inc(MemBank::Bank2, HReg::H4, 0, w(2.5));
+    });
+
+    let mut state = MachineState::new(0x0800, 0x0010);
+    Interpreter::new(McHooks).step(&k, &mut state).expect("b2idx kernel must run");
+
+    assert_eq!(
+        state.read_mem(MemAddr { bank: MemBank::Bank2, offset: 1 }),
+        w(1.5),
+        "first stb2_8c writes B2[1] = 1.5 before h4 += 1"
+    );
+    assert_eq!(
+        state.read_mem(MemAddr { bank: MemBank::Bank2, offset: 2 }),
+        w(2.5),
+        "second stb2_8c writes B2[2] = 2.5 after h4 += 1"
+    );
+    assert_eq!(state.hregs[HReg::H6.index()].to_index_16384(), 1, "stb2_8a must not post-inc h6");
+    assert_eq!(state.hregs[HReg::H4.index()].to_index_16384(), 3, "two stb2_8c must advance h4 from 1 to 3");
+
+    let (_, _, bridge, _) = load_isa_and_bridge();
+    let check = |mn: &str, hreg: u8, post_inc: bool| {
+        let r = bridge.rules.iter().find(|r| r.mnemonic == mn).expect(mn);
+        assert_eq!(r.policy, bmc_edsl::bridge::LoweringPolicy::Both, "{mn} must be promoted to both");
+        let BridgeAction::Map(m) = &r.action else { panic!("{mn} must be map") };
+        assert_eq!(m.attrs.bank, Some(2));
+        assert_eq!(m.attrs.hreg, Some(hreg));
+        assert_eq!(m.attrs.post_inc, post_inc);
+    };
+    check("ldb2_8a", 6, false);
+    check("stb2_8a", 6, false);
+    check("stb2_8c", 4, true);
+}

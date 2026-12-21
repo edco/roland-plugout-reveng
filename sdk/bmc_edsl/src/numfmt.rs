@@ -162,6 +162,12 @@ impl DspWord {
         (self.to_q64() >> 50) as i32
     }
 
+    /// Add `delta` word slots (units of `1/16384`) for indexed post-increment ops.
+    #[inline]
+    pub const fn add_index_16384(self, delta: i32) -> Self {
+        pack_q64(self.to_q64().wrapping_add((delta as i128) << 50))
+    }
+
     /// Exact power-of-two literal `2^exp` for `exp in -32..=8`.
     #[inline]
     pub const fn pow2(exp: i8) -> Self {

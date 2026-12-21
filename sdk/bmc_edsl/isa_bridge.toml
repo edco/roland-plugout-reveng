@@ -1744,44 +1744,47 @@ outputs = []
 bank = 1
 hreg = 6
 
-# --- Bank 2 direct (modes 0x8a, 0x8c) ---
+# --- Bank 2 indexed (modes 0x8a, 0x8c; DSP5-B2IDX 2026-12-21) ---
+# Bit 2 (+4) of mode is post-increment (hN += 1 word slot after transfer).
 
 [[rules]]
 family = "transfer"
 mnemonic = "ldb2_8a"
 [rules.action]
 kind = "map"
-op = "load_direct"
+op = "load_indexed"
 inputs = []
 outputs = [{ to = "field", name = "R" }]
 [rules.action.attrs]
 bank = 2
-bank_base = 0
+hreg = 6
+post_inc = false
 
 [[rules]]
 family = "transfer"
 mnemonic = "stb2_8a"
 [rules.action]
 kind = "map"
-op = "store_direct"
+op = "store_indexed"
 inputs = [{ from = "field", name = "R" }]
 outputs = []
 [rules.action.attrs]
 bank = 2
-bank_base = 0
+hreg = 6
+post_inc = false
 
 [[rules]]
 family = "transfer"
 mnemonic = "stb2_8c"
-policy = "lift_only"
 [rules.action]
 kind = "map"
-op = "store_direct"
+op = "store_indexed"
 inputs = [{ from = "field", name = "R" }]
 outputs = []
 [rules.action.attrs]
 bank = 2
-bank_base = 0
+hreg = 4
+post_inc = true
 
 # --- Bank 4 indexed (h4, h7) ---
 

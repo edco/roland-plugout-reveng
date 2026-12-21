@@ -997,8 +997,11 @@ fn attrs_compatible(op: &Op, er: &EmittableRule<'_>) -> bool {
                 false
             }
         }
-        Op::LoadIndexed { bank, hreg, offset } | Op::StoreIndexed { bank, hreg, offset, .. } => {
-            a.bank == Some(*bank as u8) && a.hreg == Some(*hreg as u8) && *offset < 16
+        Op::LoadIndexed { bank, hreg, offset, post_inc } | Op::StoreIndexed { bank, hreg, offset, post_inc, .. } => {
+            a.bank == Some(*bank as u8)
+                && a.hreg == Some(*hreg as u8)
+                && a.post_inc == *post_inc
+                && *offset < 16
         }
         Op::LoadRegIndirect { bank, .. } | Op::StoreRegIndirect { bank, .. } => {
             a.bank == Some(*bank as u8)
@@ -1388,17 +1391,29 @@ fn build_dep_edges(
                 }
                 bt.direct_write.insert(addr.offset, (id, 1));
             }
-            Op::LoadIndexed { bank, hreg, .. } => {
+            Op::LoadIndexed { bank, hreg, post_inc, .. } => {
                 if let Some(w) = hreg_write[hreg.index()] { add_edge(w, id, 1, None); }
-                hreg_reads[hreg.index()].push(id);
+                if *post_inc {
+                    for &r in &hreg_reads[hreg.index()] { add_edge(r, id, 1, None); }
+                    hreg_reads[hreg.index()].clear();
+                    hreg_write[hreg.index()] = Some(id);
+                } else {
+                    hreg_reads[hreg.index()].push(id);
+                }
                 let bt = &mut banks[bank.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
                 bt.wild_reads.push(id);
             }
-            Op::StoreIndexed { bank, hreg, .. } => {
+            Op::StoreIndexed { bank, hreg, post_inc, .. } => {
                 if let Some(w) = hreg_write[hreg.index()] { add_edge(w, id, 1, None); }
-                hreg_reads[hreg.index()].push(id);
+                if *post_inc {
+                    for &r in &hreg_reads[hreg.index()] { add_edge(r, id, 1, None); }
+                    hreg_reads[hreg.index()].clear();
+                    hreg_write[hreg.index()] = Some(id);
+                } else {
+                    hreg_reads[hreg.index()].push(id);
+                }
                 let bt = &mut banks[bank.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }

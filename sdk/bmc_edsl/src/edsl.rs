@@ -477,17 +477,31 @@ impl KernelBuilder {
     }
 
     pub fn load_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8) -> Sig {
-        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset)))
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset, false)))
+    }
+
+    pub fn load_indexed_post_inc(&mut self, bank: MemBank, hreg: HReg, offset: u8) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset, true)))
     }
 
     pub fn store_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
-        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s)));
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, false)));
+    }
+
+    pub fn store_indexed_post_inc(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true)));
     }
 
     pub fn store_indexed_if(&mut self, cond: Cond, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
-        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s)));
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s, false)));
+    }
+
+    pub fn store_indexed_post_inc_if(&mut self, cond: Cond, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s, true)));
     }
 
     pub fn load_reg_indirect(&mut self, bank: MemBank, addr: Sig) -> Sig {
@@ -660,8 +674,8 @@ enum Expr {
 enum StmtOp {
     LoadDirect(MemRef),
     StoreDirect(MemRef, Sig),
-    LoadIndexed(MemBank, HReg, u8),
-    StoreIndexed(MemBank, HReg, u8, Sig),
+    LoadIndexed(MemBank, HReg, u8, bool),
+    StoreIndexed(MemBank, HReg, u8, Sig, bool),
     LoadRegIndirect(MemBank, Sig),
     StoreRegIndirect(MemBank, Sig, Sig),
     ReadF5(u8),
@@ -916,7 +930,7 @@ impl Lowerer {
             let b = BlockId(bi as u32);
             for st in &blk.stmts {
                 match &st.op {
-                    StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x)
+                    StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x, _)
                     | StmtOp::LoadRegIndirect(_, x) | StmtOp::AddHMod512(x, _)
                     | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
                     | StmtOp::Dsp6EnvWrite(_, _, x) | StmtOp::Frexp(x) | StmtOp::RecipSeed(x)
@@ -950,8 +964,8 @@ impl Lowerer {
         let op = match &self.st.blocks[b].stmts[si].op {
             StmtOp::LoadDirect(r) => Op::LoadDirect(*r),
             StmtOp::StoreDirect(r, v) => { let (r, v) = (*r, *v); Op::StoreDirect { addr: r, val: self.lower_operand(v) } }
-            StmtOp::LoadIndexed(bk, h, o) => Op::LoadIndexed { bank: *bk, hreg: *h, offset: *o },
-            StmtOp::StoreIndexed(bk, h, o, v) => { let (bk, h, o, v) = (*bk, *h, *o, *v); Op::StoreIndexed { bank: bk, hreg: h, offset: o, val: self.lower_operand(v) } }
+            StmtOp::LoadIndexed(bk, h, o, pi) => Op::LoadIndexed { bank: *bk, hreg: *h, offset: *o, post_inc: *pi },
+            StmtOp::StoreIndexed(bk, h, o, v, pi) => { let (bk, h, o, v, pi) = (*bk, *h, *o, *v, *pi); Op::StoreIndexed { bank: bk, hreg: h, offset: o, val: self.lower_operand(v), post_inc: pi } }
             StmtOp::LoadRegIndirect(bk, a) => { let (bk, a) = (*bk, *a); Op::LoadRegIndirect { bank: bk, addr: self.lower_val(a) } }
             StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: self.lower_operand(v) } }
             StmtOp::ReadF5(y) => Op::ReadF5 { y: *y },

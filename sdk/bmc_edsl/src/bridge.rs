@@ -191,6 +191,8 @@ pub struct OpAttrs {
     pub table_stride: Option<u8>, // 16 for ldb5d/ldb5ds
     #[serde(default)]
     pub bank_base: Option<u16>,   // 0x0060 for stb7_60
+    #[serde(default)]
+    pub post_inc: bool,           // Bank-2 modes 0x8c..0x8f: hN += 1 after transfer
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq)]

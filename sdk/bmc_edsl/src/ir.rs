@@ -374,22 +374,26 @@ pub enum Op {
     AddHMod512 { d: ValueId, hreg: HReg },
 
     // --- Memory, Hidden Regs, Delay Taps, DSP6 HW ---
-    /// `ld`, `ldf`, `ldb5d`, `ldb2_8a`: direct bank[offset] load
+    /// `ld`, `ldf`, `ldb5d`: direct bank[offset] load
     LoadDirect(MemRef),
-    /// `st`, `stf`, `ldb5ds`, `stb2_8a`, `stb2_8c`, `stb7_60`: direct store
+    /// `st`, `stf`, `ldb5ds`, `stb7_60`: direct store
     StoreDirect { addr: MemRef, val: Operand },
-    /// `ldidx*`, `ldb1idx*`, `ldb4idx*`, `ldb5*`, `ldb6idx*`: `bank[floor(h*16384)+off]`
+    /// `ldidx*`, `ldb1idx*`, `ldb2_8a`, `ldb4idx*`, `ldb5*`, `ldb6idx*`:
+    /// `bank[floor(h*16384)+off]`; if `post_inc`, `h += 1` (word slot) afterwards.
     LoadIndexed {
         bank: MemBank,
         hreg: HReg,
         offset: u8,
+        post_inc: bool,
     },
-    /// `stidx*`, `stb1idx*`, `stb4idx*`, `stb5*`, `stb6idx*`
+    /// `stidx*`, `stb1idx*`, `stb2_8a`, `stb2_8c`, `stb4idx*`, `stb5*`, `stb6idx*`:
+    /// `bank[floor(h*16384)+off]`; if `post_inc`, `h += 1` (word slot) afterwards.
     StoreIndexed {
         bank: MemBank,
         hreg: HReg,
         offset: u8,
         val: Operand,
+        post_inc: bool,
     },
     /// `ldreg_b0/1/4/5/6`: `bank[floor(rY*16384)]` (1-cycle silicon latency)
     LoadRegIndirect { bank: MemBank, addr: ValueId },
@@ -607,12 +611,18 @@ impl Op {
             Self::LoadDirect(MemRef::Sym { .. }) => set.reads.push(Effect::Mem(MemBank::Bank0)),
             Self::StoreDirect { addr: MemRef::Fixed(addr), .. } => set.writes.push(Effect::Mem(addr.bank)),
             Self::StoreDirect { addr: MemRef::Sym { .. }, .. } => set.writes.push(Effect::Mem(MemBank::Bank0)),
-            Self::LoadIndexed { bank, hreg, .. } => {
+            Self::LoadIndexed { bank, hreg, post_inc, .. } => {
                 set.reads.push(Effect::HReg(*hreg));
+                if *post_inc {
+                    set.writes.push(Effect::HReg(*hreg));
+                }
                 set.reads.push(Effect::Mem(*bank));
             }
-            Self::StoreIndexed { bank, hreg, .. } => {
+            Self::StoreIndexed { bank, hreg, post_inc, .. } => {
                 set.reads.push(Effect::HReg(*hreg));
+                if *post_inc {
+                    set.writes.push(Effect::HReg(*hreg));
+                }
                 set.writes.push(Effect::Mem(*bank));
             }
             Self::LoadRegIndirect { bank, .. } => set.reads.push(Effect::Mem(*bank)),

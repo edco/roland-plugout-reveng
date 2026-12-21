@@ -867,12 +867,14 @@ impl<'a> Lifter<'a> {
                 bank: req_bank(bundle, unit, a.bank)?,
                 hreg: req_hreg(bundle, unit, a.hreg)?,
                 offset: field_number(bundle, unit, "Y")? as u8,
+                post_inc: a.post_inc,
             },
             OpKind::StoreIndexed => Op::StoreIndexed {
                 bank: req_bank(bundle, unit, a.bank)?,
                 hreg: req_hreg(bundle, unit, a.hreg)?,
                 offset: field_number(bundle, unit, "Y")? as u8,
                 val: ops[0],
+                post_inc: a.post_inc,
             },
             OpKind::LoadRegIndirect => Op::LoadRegIndirect {
                 bank: req_bank(bundle, unit, a.bank)?,
