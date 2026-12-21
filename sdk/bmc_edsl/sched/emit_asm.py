@@ -285,9 +285,10 @@ def format_unit_tokens(
             z_r, z_n, c_r, c_n = p2b_r, p2b_n, p2a_r, p2a_n
         in_regs = [x_r, y_r, z_r, c_r, w_r]
         in_neg = [x_n, y_n, z_n, c_n, w_n]
-    elif mnem.startswith("mac_p1p2c") and len(in_regs) >= 2 and list(shown)[-2:] == ["Z", "W"]:
+    elif mnem.startswith("mac_p1p2c") and len(in_regs) >= 2 and reg_fields[-2:] == ["Z", "W"]:
         # `mac_p1p2c{1,2,3}[r]` has `shows = [D, X, Y, C, Z, W]`, while `visit_inputs`
-        # supplies `[..., W, Z]`; swap the last two register inputs to `[..., Z, W]`.
+        # supplies `[..., W, Z]`; swap ONLY when both `Z` and `W` are register inputs
+        # (never when `W` is an immediate, which leaves `in_regs = [X, Y, Z]`).
         in_regs[-2], in_regs[-1] = in_regs[-1], in_regs[-2]
         in_neg[-2], in_neg[-1] = in_neg[-1], in_neg[-2]
 
