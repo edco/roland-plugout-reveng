@@ -251,6 +251,8 @@ pub enum LinkError {
     BusWidthMismatch { instance: String, port: String, expected: u16, got: u16 },
     /// Core attempted to drive an IOMD window owned by another stage.
     IllegalIomdWrite { instance: String, core: CoreId, window: IomdWindow, flat_addr: u16 },
+    /// Core accessed an unmapped Bank-4 (`MXM`, `0x8000..0x9FFF`) address for its hardware aperture.
+    IllegalMxmAccess { instance: String, core: CoreId, flat_addr: u16, reason: String },
     /// Two different cores write the same IOMD bus address (cross-core bus contention).
     CrossCoreBusContention { flat_addr: u16, core_a: CoreId, core_b: CoreId },
     /// Bank ran out of contiguous free words.
@@ -713,6 +715,30 @@ fn check_core_capabilities(instance: &str, core: CoreId, kernel: &Kernel) -> Res
                         core,
                         reason: "Bank 7 store (stb7_60) requires DSP 6 / DSPM".into(),
                     });
+                }
+                Op::LoadDirect(MemRef::Fixed(a)) | Op::StoreDirect { addr: MemRef::Fixed(a), .. }
+                    if a.bank == MemBank::Bank4 =>
+                {
+                    match core.index() {
+                        0..=3 => {}
+                        4..=5 if (a.offset & 0x0400) != 0 => {
+                            return Err(LinkError::IllegalMxmAccess {
+                                instance: instance.into(),
+                                core,
+                                flat_addr: a.to_flat(),
+                                reason: "DSP4/5 MXM aperture is unmapped where offset & 0x0400 != 0 (bits 12..11 alias to 0x8000..0x83FF)".into(),
+                            });
+                        }
+                        6 => {
+                            return Err(LinkError::IllegalMxmAccess {
+                                instance: instance.into(),
+                                core,
+                                flat_addr: a.to_flat(),
+                                reason: "Bank 4 (MXM) is unmapped/open-bus on DSP6 (DSPM)".into(),
+                            });
+                        }
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
