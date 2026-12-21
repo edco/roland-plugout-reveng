@@ -786,42 +786,71 @@ def _linear_scan_regalloc(
         for v, allowed in cand.fixed_regs:
             fixed_allowed[v] = fixed_allowed.get(v, set(range(NUM_REGS))) & set(allowed)
 
+    # Coalesce RMW-tied values via union-find so an unrelated interval can never
+    # steal a register needed by a later member of the same RMW chain.
+    parent: dict[int, int] = {v: v for v in active_vals}
+
+    def _find(v: int) -> int:
+        while parent[v] != v:
+            parent[v] = parent[parent[v]]
+            v = parent[v]
+        return v
+
+    for out_v, in_v in rmw_from.items():
+        if out_v in parent and in_v in parent:
+            ra, rb = _find(out_v), _find(in_v)
+            if ra != rb:
+                parent[ra] = rb
+
+    groups: dict[int, list[int]] = defaultdict(list)
+    for v in active_vals:
+        groups[_find(v)].append(v)
+
+    group_span: dict[int, tuple[int, int]] = {}
+    group_allowed: dict[int, set[int]] = {}
+    group_pin: dict[int, int] = {}
+    for root, members in groups.items():
+        s = min(intervals[v][0] for v in members)
+        e = max(intervals[v][1] for v in members)
+        group_span[root] = (s, e)
+        allowed_set = set(range(NUM_REGS))
+        pin: int | None = None
+        for v in members:
+            if v in fixed_allowed:
+                allowed_set &= fixed_allowed[v]
+            if v in prob.pinned_regs:
+                pv = prob.pinned_regs[v]
+                if pin is not None and pin != pv:
+                    return None
+                pin = pv
+        group_allowed[root] = allowed_set
+        if pin is not None:
+            if pin not in allowed_set:
+                return None
+            group_pin[root] = pin
+
     reg_of: dict[int, int] = {}
     reg_intervals: list[list[tuple[int, int]]] = [[] for _ in range(NUM_REGS)]
 
     def overlaps(r: int, s: int, e: int) -> bool:
         return any(not (e <= os or oe <= s) for os, oe in reg_intervals[r])
 
-    # Assign pinned values first, then chronological by interval start.
-    order = sorted(active_vals, key=lambda v: (0 if v in prob.pinned_regs else 1, intervals[v][0], v))
-    for v in order:
-        s, e = intervals[v]
-        if v in prob.pinned_regs:
-            r = prob.pinned_regs[v]
+    # Assign pinned groups first, then chronological by coalesced interval start.
+    order = sorted(groups.keys(), key=lambda g: (0 if g in group_pin else 1, group_span[g][0], g))
+    for g in order:
+        s, e = group_span[g]
+        if g in group_pin:
+            r = group_pin[g]
             if overlaps(r, s, e):
                 return None
-            reg_of[v] = r
-            reg_intervals[r].append((s, e))
-            continue
-
-        allowed = sorted(fixed_allowed.get(v, set(range(NUM_REGS))))
-        # Prefer RMW partner register if already assigned.
-        if v in rmw_from and rmw_from[v] in reg_of:
-            pref = reg_of[rmw_from[v]]
-            if pref in allowed and not overlaps(pref, s, e):
-                reg_of[v] = pref
-                reg_intervals[pref].append((s, e))
-                continue
-            return None
-
-        chosen = None
-        for r in allowed:
-            if not overlaps(r, s, e):
-                chosen = r
-                break
-        if chosen is None:
-            return None
-        reg_of[v] = chosen
+            chosen = r
+        else:
+            allowed = sorted(group_allowed[g])
+            chosen = next((r for r in allowed if not overlaps(r, s, e)), None)
+            if chosen is None:
+                return None
+        for v in groups[g]:
+            reg_of[v] = chosen
         reg_intervals[chosen].append((s, e))
 
     return reg_of
