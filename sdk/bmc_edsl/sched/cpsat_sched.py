@@ -1438,8 +1438,35 @@ def _apply_boundary_renames(
             if max(dc, odc, win_end) < min(uc + 1, ouc + 1):
                 return None
 
-    # Conflict-free: rewrite `in_regs`/`out_regs` in outside bundles for moved values.
+    # Conflict-free interval check passed; verify outside instructions keep RMW ties
+    # and fixed-reg constraints intact after renaming moved boundary values.
     id_to_inst = {inst.inst_id: inst for inst in prob.insts}
+    for c in list(range(0, win_start)) + list(range(win_end, len(bundles))):
+        for o in bundles[c]["ops"]:
+            inst = id_to_inst.get(o["inst_id"])
+            if inst is None:
+                continue
+            if not any(v in moved for v in inst.inputs) and not any(v in moved for v in inst.outputs):
+                continue
+            mn = o["mnemonic"]
+            matching = [cand for cand in inst.candidates if cand.mnemonic == mn]
+            if not matching:
+                continue
+            def _cand_ok(cand: Candidate) -> bool:
+                for iv, ov in cand.rmw_pairs:
+                    ri = eff_reg.get(iv)
+                    ro = eff_reg.get(ov)
+                    if ri is not None and ro is not None and ri != ro:
+                        return False
+                for fv, allowed in cand.fixed_regs:
+                    rf = eff_reg.get(fv)
+                    if rf is not None and allowed and rf not in allowed:
+                        return False
+                return True
+            if not any(_cand_ok(cand) for cand in matching):
+                return None
+
+    # Conflict-free: rewrite `in_regs`/`out_regs` in outside bundles for moved values.
     out_bundles = list(bundles)
     for c in list(range(0, win_start)) + list(range(win_end, len(bundles))):
         b = bundles[c]
