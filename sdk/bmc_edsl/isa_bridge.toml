@@ -2370,10 +2370,23 @@ role = "jump"
 [[rules]]
 family = "jmp"
 mnemonic = "jmp_abs"
-policy = "lift_only"
 [rules.action]
 kind = "bundle_control"
-role = "jump"
+role = "jump_abs"
+
+[[rules]]
+family = "jmp"
+mnemonic = "call"
+[rules.action]
+kind = "bundle_control"
+role = "call"
+
+[[rules]]
+family = "jmp"
+mnemonic = "ret"
+[rules.action]
+kind = "bundle_control"
+role = "return"
 
 [[rules]]
 family = "empty"

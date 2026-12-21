@@ -191,21 +191,18 @@ Consequences for a compiler: **data-dependent control is possible**: compute (or
 group, one instruction of distance, then a C word picks which op of an instruction runs (e.g. `x12`: skip op 1 if
 true, op 2 if false) or whether a **jump** (§5.4b) is taken: if/else, switch, and loops (backward jumps).
 
-* **`0x00a0` / `0x00a2` (`cond 0, 10, 0 | cond 0, 10, 2`) = absolute jump/call with 1-bundle delay slot (live-verified 2026-12-21 on DSP5; across `seg3`, `seg4`, `seg42`):**
-  The undecoded `.slot @0` word in `0x00a0`/`0x00a2` bundles (`0x3d33` in `seg42`, `0x0ea7` in `seg4`, `0x429e`/`0x169d`/`0x41dc` in `seg3`) is **not** an opcode — it is a **16-bit absolute program halfword target address** inside `PRG` RAM:
-  - **Live DSP5 micro-probe** (`0b03 00a0 <abs_hw>` and `3b06 00a0 00a2 0812 <abs_hw> 0x5800` with `wrap_for_standalone` prologue accounted for, `pro_len = 28`):
-    - Instruction before `0x00a0` executes (`0x2000 = 1.88`).
-    - **1-bundle delay slot** immediately after `0x00a0` executes (`0x2001 = 1.91`).
-    - Instructions after the delay slot are skipped (`0x2003 = 0, 0x2004 = 0`).
-    - Target bundle at `abs_hw` executes (`0x2002 = 1.92`).
-    - `3b06 00a0 00a2 0812 <t0> 0x5800` runs cleanly on live DSP5 **without** neutralizing `0x00a0`/`0x00a2`/`0x0812` as long as `t0` points to valid code.
-    - Adding `0b02 00f8` at the end of the target did not return to `0x2003` in this standalone test (so `0x00a0` behaves as a 1-delay-slot `jmp_abs`, not a self-contained call/ret with `0x00f8`).
+* **Complete `C`-slot branch / call / return sub-ISA (live-verified 2026-12-21 on DSP5; corpus-verified across all stock MC-101 DSP segments):**
+  - **`0x008Y` (`tag=8`, `hi4=0`) = `jmp_abs 0xNNNN@slot` [measured]:** unconditional absolute jump to the 16-bit 0-based `PRG` halfword address at slot `Y>>1`, with a **1-bundle delay slot** and **no return link** (`0b03 0080 <abs_hw>` jumps to `abs_hw` after the delay slot; a subsequent `ret` (`0x00f8`) does NOT return). 124/124 stock ROM hits (`0x0080`, `0x0082`).
+  - **`0x009Y` (`tag=9`) = `jmp .+off@slot` [measured]:** signed 16-bit relative branch (words from instruction end) at slot `Y>>1`, with a **1-bundle delay slot**. 800/800 stock ROM hits (`0x0090`, `0x0092`, `0x0094`).
+  - **`0x00aY` (`tag=10`, `hi4=0`) = `call 0xNNNN@slot` [measured]:** subroutine call to the 16-bit 0-based `PRG` halfword address at slot `Y>>1`, with a **1-bundle delay slot**; pushes return PC = the bundle immediately following the delay slot. Both slot 0 (`0x00a0`) and slot 1 (`0x00a2`) are proven live on DSP5 (solo `00a0`, solo `00a2`, and predicated dual-call `3b06 00a0 00a2 <cond> <t0> <t1>` — 10/10 probe rows green). 269/269 stock ROM hits (`0x00a0`, `0x00a2`); `0x80a0` (`hi4=8`, 4 hits) is a `cond` word, not a `call`.
+  - **`0x00f8` (`tag=15`, `Y=8`, `hi4=0`) = `ret` [measured]:** subroutine return (pops return PC pushed by `call`), with a **1-bundle delay slot** (missing the delay slot caused earlier tests to miss the return). Can be predicated by a sibling `cond` unit (`3b04 00f8 1710 4044` = `ret | cond !11, 1, 0 | hset h5, r4`). 1,626/1,626 stock ROM hits.
+  - **Predicated two-way call (`3b06 00a0 00a2 <cond> <t0> <t1>`):** live-verified 8/8 skip bitmasks on DSP5 (`cc4=0` at entry): `skip` bit 0 = unit 0 (`00a0`, slot 0 = `t0`), `skip` bit 1 = unit 1 (`00a2`, slot 1 = `t1`). Thus `0x0812` (`cond 4, 1, 2`) calls `t0` when `cc4` is FALSE (`skip_false=2` skips `00a2`) and calls `t1` when `cc4` is TRUE (`skip_true=1` skips `00a0`).
   - **Cross-segment evidence:**
-    - `seg4`: `.words 001f` at hw `0x0e95` (`3,733`), target `0x0ea7` (`3,751`) → **exact delta `+18` hw (`0x12`)**
-    - `seg42`: `.words 001f` at hw `0x3d21` (`15,649`), target `0x3d33` (`15,667`) → **exact delta `+18` hw (`0x12`)**
-    - Both `seg4.s` and `seg42.s` have the **byte-for-byte identical 9-bundle `sec1` subroutine** after `.words 001f` (`f5`, `stidx_h7`, `hset h5, r4`, 4× `stb2_8c`, `cond 0,15,8`).
-    - The paired `@1` word (`0x5800/5000/5a00/5e00` in `seg42`; `0x2010/2390/2710/...` with `+0x380` stride in `seg4`) is the delay-ring descriptor/argument passed alongside `h7..h4`.
-  - **Why standalone `stock:42` `sec0` stalled:** without `sec1` packed after `.words 001f`, `0x00a0` jumped to `0x3d33` (empty/NOP-filled memory) and never returned. Neutralizing `0x00a0 0x00a2 0x0812` → `0x00e8` in `dsp_silicon_harness.py` (`2f96019`) bypasses the jump for isolated `DT1` measurement (`7/7` nz on `b1400..b1412`, `6/10` nz on full `15,649`-hw `stock42_sec0` at `s=2`).
+    - `seg1` (`len=0x0da6`): `call 0x0d78` (mix tail), `call 0x0cf5` (`sec1` state zero-clear after `.words 001f`).
+    - `seg2` (`len=0x0373`): `call 0x033f` (mix tail), `call 0x02ee` (`sec1` state zero-clear after `.words 001f`, passing `h5` in delay slot).
+    - `seg4` (`len=0x0eb7`): 19× `call 0x0ea7@0 | call <alt>@1 | cond 4, 1, 2` where `0x0ea7 = 0x0e95 (.words 001f) + 0x12`.
+    - `seg42` (`len=0x3d43`): 4× `call 0x3d33@0 | call <0x5800/5000/5a00/5e00>@1 | cond 4, 1, 2` where `0x3d33 = 0x3d21 (.words 001f) + 0x12` (**byte-for-byte identical** 9-bundle `sec1` delay-ring subroutine as `seg4`), plus 3× `cond !4`-guarded `call 0x6000/0x6003/0x6006` (resident/external handlers).
+  - **Why standalone `stock:42` `sec0` stalled:** without `sec1` packed after `.words 001f`, `call 0x3d33` jumped to empty memory and never executed `ret`. Neutralizing `0x00a0 0x00a2 0x0812` → `0x00e8` in `dsp_silicon_harness.py` (`2f96019`) skips those calls for isolated `DT1` measurement.
 
 ## 9. Transfers and memory
 

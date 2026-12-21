@@ -161,10 +161,10 @@ class RoundTripCases(unittest.TestCase):
         self.assertEqual(report["raw"], 1)
 
     def test_0x1d8_ccc_and_hset_h6_before_jmp(self):
-        # 0x1D8 is CCC (not CCCCC): 3b04 00f8 1710 4044 must decode cleanly
+        # 0x1D8 is CCC (not CCCCC): 3b04 00f8 1710 4044 must decode cleanly as conditional ret + hset
         text, report = round_trips(self, [0x3B04, 0x00F8, 0x1710, 0x4044])
         self.assertEqual(report["raw"], 0)
-        self.assertIn("hset h5, r4", text)
+        self.assertIn("ret | cond !11, 1, 0 | hset h5, r4", text)
         # 0x4094 in C position is hset h6, #imm16@4, NOT jmp (tag=9 collision)
         text, report = round_trips(self, [0x0B03, 0x4090, 0x0110])
         self.assertIn("hset h6", text)
@@ -174,6 +174,26 @@ class RoundTripCases(unittest.TestCase):
                                      0x20F0, 0x2100, 0x2521, 0x2531])
         self.assertIn("hset h6", text)
         self.assertNotIn("jmp", text)
+
+    def test_call_ret_jmp_abs_and_dual_call_roundtrip(self):
+        # Solo call (0x00a0 slot 0, 0x00a2 slot 1), ret (0x00f8), jmp_abs (0x0080/0x0082)
+        text, report = round_trips(self, [0x0B03, 0x00A0, 0x3D33])
+        self.assertIn("call 0x3d33@0", text)
+        self.assertEqual(report["raw"], 0)
+        text, report = round_trips(self, [0x0B02, 0x00F8])
+        self.assertIn("ret", text)
+        self.assertEqual(report["raw"], 0)
+        text, report = round_trips(self, [0x0B03, 0x0080, 0x45AF])
+        self.assertIn("jmp_abs 0x45af@0", text)
+        self.assertEqual(report["raw"], 0)
+        # Predicated dual-call (seg42 / seg4 pattern): 3b06 00a0 00a2 0812 3d33 5800
+        text, report = round_trips(self, [0x3B06, 0x00A0, 0x00A2, 0x0812, 0x3D33, 0x5800])
+        self.assertIn("call 0x3d33@0 | call 0x5800@1 | cond 4, 1, 2", text)
+        self.assertEqual(report["raw"], 0)
+        # 0x80a0 (hi4=8) must NOT be misdecoded as call (it is a cond word with .free)
+        text, report = listing([0x0B02, 0x80A0])
+        self.assertNotIn("call", text)
+        self.assertIn("cond", text)
 
     def test_pow2_and_bank0_bank1_indexed_roundtrip(self):
         for op, mn in ((0x0F10, "pow2_lo"), (0x0F20, "pow2"),

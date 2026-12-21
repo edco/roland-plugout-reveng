@@ -262,10 +262,15 @@ def disassemble_insn(table, ins, synthesize=False):
 
 
 def jump_slot_of(table, w):
-    """the slot a jump word names (009Y, spec 5.4b), or None for any other word"""
+    """the slot a jump/call word names (008Y/009Y/00aY, spec 5.4b), or None for
+    ret (00f8) or any other word"""
     for form in forms_for(table, "C"):
-        if form.form == "jump" and codec.decode(form, [w])[0] is not None:
-            return (w & 0xF) >> 1
+        if form.form == "jump":
+            v, _ = codec.decode(form, [w])
+            if v is not None:
+                yspec = v.fields.get("Y")
+                if isinstance(yspec, dict) and yspec.get("offset_slot"):
+                    return (w & 0xF) >> 1
     return None
 
 
@@ -563,15 +568,19 @@ def cond_text(table, form, w, body=None, pos=None, letters=None, stream=None, ar
 
 
 def jump_text(table, form, w, body=None, pos=None, letters=None, stream=None, array=None, refs=None):
-    """spec 5.4b: relative jmp (009Y) or absolute jmp_abs (00a0)"""
+    """spec 5.4b: relative jmp (009Y), absolute jmp_abs (008Y), call (00aY), or ret (00f8)"""
+    v, fields = codec.decode(form, [w])
+    if v is None:
+        return None
+    if v.mnemonic == "ret":
+        return "ret", _status(v, fields)
     slot = (w & 0xF) >> 1
     words = list(array) if array is not None else []
     if slot >= len(words):
         return None
     word = words[slot]
-    v, fields = codec.decode(form, [w])
-    if v.mnemonic == "jmp_abs":
-        return "jmp_abs 0x%04x@%d" % (word, slot), _status(v, fields)
+    if v.mnemonic in ("call", "jmp_abs"):
+        return "%s 0x%04x@%d" % (v.mnemonic, word, slot), _status(v, fields)
     off = word - 0x10000 if word & 0x8000 else word
     return "jmp .%+d@%d" % (off, slot), _status(v, fields)
 

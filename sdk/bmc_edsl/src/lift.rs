@@ -396,6 +396,13 @@ impl<'a> Lifter<'a> {
                             })?;
                             jump_unit = Some((unit, target_idx));
                         }
+                        Some(BridgeAction::BundleControl {
+                            role: ControlRole::JumpAbs | ControlRole::Call | ControlRole::Return,
+                        }) => {
+                            // Absolute jump / subroutine call / return are handled by
+                            // multi-section program / subroutine structure rather than
+                            // intra-kernel relative CFG edges.
+                        }
                         Some(BridgeAction::Map(mapping)) if mapping.op == OpKind::SetFlags => {
                             deferred_setflags.push((unit, mapping));
                         }

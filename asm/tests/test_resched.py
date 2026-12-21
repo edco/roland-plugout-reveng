@@ -169,10 +169,12 @@ class VendorReschedule(unittest.TestCase):
         txt, r2 = disasm.program(new, TABLE, 'vendor')
         self.assertFalse(r2.get('reassembly'))          # everything re-assembles
         conds = len(re.findall(r'\bcond\b', txt))
+        rets = len(re.findall(r'\bret\b', txt))
         setfs = len(re.findall(r'\bsetflags\b', txt))
-        # 17 -> 18: 2026-12-13 silicon-verified class-ROM layout fix (0x0d0 BC)
-        # decodes one more program that stayed verbatim under heuristic AA — its cond now counts
-        self.assertEqual(conds, 18)                       # the family's conditions and flag publishes survive
+        # 18 cond -> 17 cond + 1 ret: 2026-12-21 live DSP5 proof promoted 0x00f8
+        # from `cond 0, 15, 8` to `ret` (subroutine return).
+        self.assertEqual(conds, 17)                       # the family's conditions and flag publishes survive
+        self.assertEqual(rets, 1)
         self.assertEqual(setfs, 17)
 
 

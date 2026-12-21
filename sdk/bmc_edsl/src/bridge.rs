@@ -93,6 +93,9 @@ pub enum BridgeAction {
 pub enum ControlRole {
     Condition,
     Jump,
+    JumpAbs,
+    Call,
+    Return,
 }
 
 #[derive(Clone, Debug, Deserialize)]

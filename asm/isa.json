@@ -12549,24 +12549,70 @@
           "mnemonic": "jmp_abs",
           "status": "measured",
           "when": {
-            "tag": 10,
-            "Y": 0
+            "hi4": 0,
+            "tag": 8
           },
           "fields": {
-            "tag": 10,
-            "Y": 0,
-            "hi4": {
-              "free": true
+            "hi4": 0,
+            "tag": 8,
+            "Y": {
+              "offset_slot": true
             }
           },
-          "result": "jump to the absolute 16-bit program halfword address stored at slot 0, with 1-bundle delay slot",
+          "result": "unconditional absolute jump (no link) to the 16-bit PRG halfword address at slot Y>>1, with 1-bundle delay slot",
           "evidence": [
             {
               "kind": "measured",
-              "tag": "live DSP5 micro-probe 2026-12-21: 0b03 00a0 <abs_hw> and 3b06 00a0 00a2 0812 <abs_hw> 0x5800 jump to abs_hw after 1 delay-slot bundle; cross-section targets in seg4 (0x0ea7 = 0x0e95 + 0x12) and seg42 (0x3d33 = 0x3d21 + 0x12)"
+              "tag": "live DSP5 micro-probe 2026-12-21: 0b03 0080 <abs_hw> executes 1 delay-slot bundle then jumps to abs_hw without pushing a return PC (subsequent 0b02 00f8 ret does not return); 124/124 stock ROM hits (0x0080, 0x0082)"
             }
           ],
-          "$doc": "00a0: target is an unsigned 16-bit absolute PRG halfword address in slot 0. 00a2 (Y=2) is intentionally left undecoded here because live probing showed it does not perform a second jump."
+          "$doc": "008Y: target is an unsigned 16-bit absolute PRG halfword address at slot Y>>1 (no return link)."
+        },
+        {
+          "mnemonic": "call",
+          "status": "measured",
+          "when": {
+            "hi4": 0,
+            "tag": 10
+          },
+          "fields": {
+            "hi4": 0,
+            "tag": 10,
+            "Y": {
+              "offset_slot": true
+            }
+          },
+          "result": "subroutine call to the 16-bit PRG halfword address at slot Y>>1, pushing return PC (bundle after 1-bundle delay slot)",
+          "evidence": [
+            {
+              "kind": "measured",
+              "tag": "live DSP5 micro-probe 2026-12-21: solo 00a0 (slot 0), solo 00a2 (slot 1), and predicated dual-call 3b06 00a0 00a2 0812/0912/0821/0921 all execute 1 delay-slot bundle, jump to target, and return to the bundle after the delay slot on ret (0x00f8 + 1 delay slot); 269/269 stock ROM hits (0x00a0, 0x00a2), cross-0x001F targets in seg1/seg2/seg4/seg42"
+            }
+          ],
+          "$doc": "00aY: target is an unsigned 16-bit absolute PRG halfword address at slot Y>>1; pushes return PC for ret (0x00f8)."
+        },
+        {
+          "mnemonic": "ret",
+          "status": "measured",
+          "when": {
+            "hi4": 0,
+            "tag": 15,
+            "Y": 8
+          },
+          "fields": {
+            "hi4": 0,
+            "tag": 15,
+            "Y": 8
+          },
+          "shows": [],
+          "result": "return from subroutine (pops return PC pushed by call 00aY), with 1-bundle delay slot",
+          "evidence": [
+            {
+              "kind": "measured",
+              "tag": "live DSP5 micro-probe 2026-12-21: 0b02 00f8 followed by 1 delay-slot bundle returns control to the caller bundle after call's delay slot (10/10 probe rows green); 1,626/1,626 stock ROM hits; conditional return via 3b04 00f8 <cond> ..."
+            }
+          ],
+          "$doc": "00f8: subroutine return with 1-bundle delay slot; pairs with call (00aY) and can be predicated by a sibling cond unit."
         }
       ],
       "$doc_slot": "spec 5.4b: the offset is the signed 16-bit word at slot Y>>1 of the immediate stream / free slots. In a class with no R position (0x058 = C + I...) it is one of the trailing I words.",

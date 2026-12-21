@@ -229,8 +229,8 @@ def parse_operand(kind, text):
             raise codec.CodecError("%r is not a hidden register (h4..h7)" % t)
         return codec.Arg("num", int(m.group(1)), t)
     if kind == "label":
-        # a jump target: relative offset (`.+3@0`) for `jmp`, or absolute
-        # 16-bit PRG halfword address (`0x3d33@0`) for `jmp_abs`
+        # a jump/call target: relative offset (`.+3@0`) for `jmp`, or absolute
+        # 16-bit PRG halfword address (`0x3d33@0`) for `call` / `jmp_abs`
         m = re.fullmatch(r"[.]([+-]\d+)(?:@(\d+))?", t)
         if m:
             return codec.Arg("label", int(m.group(1)), t,
@@ -241,7 +241,7 @@ def parse_operand(kind, text):
                              at_byte=int(m_abs.group(2)) if m_abs.group(2) else None)
         raise codec.CodecError(
             "%r is not a jump offset: write `.%%+d` words from the instruction "
-            "end (spec 5.4b) or `0xNNNN` for `jmp_abs`; symbolic labels need a linker" % t)
+            "end (spec 5.4b) or `0xNNNN` for `call`/`jmp_abs`; symbolic labels need a linker" % t)
     raise codec.CodecError("operands of kind %r are not supported" % kind)
 
 
