@@ -73,12 +73,21 @@ def load_certified_classes(isa_path: Path) -> list[CertifiedClass]:
         status = entry.get("status", "unknown")
         by_len: dict[str, str] = entry.get("status_by_length", {})
 
-        a_cnt = layout.count("A")
-        b_cnt = layout.count("B")
-        m_cnt = layout.count("M")
+        # Only the prefix before the slot array (`N`/`R`/`I`) holds unit slots.
+        # Trailing `C` letters inside the slot array (e.g. `0x1E8`: `CTTRRC`) are
+        # constant/padding slots, NOT condition/hset/jmp unit slots.
+        prefix_end = len(layout)
+        for idx, ch in enumerate(layout):
+            if ch in ("N", "R", "I"):
+                prefix_end = idx
+                break
+        prefix = layout[:prefix_end]
+        a_cnt = prefix.count("A")
+        b_cnt = prefix.count("B")
+        m_cnt = prefix.count("M")
         n_cnt = layout.count("N")
-        t_cnt = layout.count("T")
-        c_cnt = layout.count("C")
+        t_cnt = prefix.count("T")
+        c_cnt = prefix.count("C")
         if m_cnt != n_cnt:
             continue
 
@@ -753,7 +762,22 @@ def _inorder_schedule_block(
         return _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, "FEASIBLE")
 
     # Try bounded-lookahead VLIW packing (pairs stereo A/B lanes) before falling back to tighter bounds.
-    for cap, la, bud in ((8, 24, 8), (8, 16, 8), (8, 8, 8), (8, 16, 7), (6, 12, 8), (4, 8, 8), (4, 1, 8), (2, 1, 8), (1, 1, 8)):
+    for cap, la, bud in (
+        (8, 24, 8),
+        (8, 16, 8),
+        (8, 8, 8),
+        (8, 16, 7),
+        (8, 24, 6),
+        (8, 16, 6),
+        (8, 24, 5),
+        (6, 12, 8),
+        (6, 12, 6),
+        (4, 8, 8),
+        (4, 8, 6),
+        (4, 1, 8),
+        (2, 1, 8),
+        (1, 1, 8),
+    ):
         res = _pack_pass(cap, la, bud)
         if res is not None:
             return res

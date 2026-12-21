@@ -338,6 +338,10 @@ impl<'a> Lifter<'a> {
             } else {
                 core::array::from_fn(|r| self.blocks[bi].params[r])
             };
+            // Per-register shadow bank for `f6` Y=0 (save), Y=1 (pop), Y=2 (peek) (DSP5-proven).
+            let zero_val =
+                self.emit(bi, None, Op::Mov(Operand::Imm(DspWord::ZERO, ImmWidth::Imm16)), None)[0];
+            let mut shadow_regs: [ValueId; 8] = [zero_val; 8];
             let mut pending: Vec<PendingWrite> = Vec::new();
             let mut explicit_term: Option<Terminator> = None;
 
@@ -394,6 +398,59 @@ impl<'a> Lifter<'a> {
                         }
                         Some(BridgeAction::Map(mapping)) if mapping.op == OpKind::SetFlags => {
                             deferred_setflags.push((unit, mapping));
+                        }
+                        Some(BridgeAction::Map(mapping))
+                            if mapping.op == OpKind::AddHMod512
+                                && matches!(unit.fields.get("Y"), Some(DecodedOperand::Number { value }) if *value < 8) =>
+                        {
+                            // DSP5-proven `f6` shadow-register law (`{8+d}f6Y`, Y=0..7):
+                            //   Y=0: save shadow[d] <- pre-bundle r[d]
+                            //   Y=1: pop  r[d] <- shadow[d]; shadow[d] <- 0
+                            //   Y=2: peek r[d] <- shadow[d]
+                            //   Y=3..7: no-op
+                            let y = match unit.fields.get("Y") {
+                                Some(DecodedOperand::Number { value }) => *value,
+                                _ => unreachable!(),
+                            };
+                            let dst_reg = match unit.fields.get("D") {
+                                Some(DecodedOperand::Reg { reg, .. }) => (*reg & 7) as usize,
+                                _ => return Err(LiftError::MissingField {
+                                    bundle: bundle.bundle_index,
+                                    slot: unit.unit_slot,
+                                    mnemonic: unit.mnemonic.clone(),
+                                    field: "D".into(),
+                                }),
+                            };
+                            match y {
+                                0 => {
+                                    shadow_regs[dst_reg] = snap_regs[dst_reg];
+                                    slot_outcomes.insert(unit.unit_slot, SlotOutcome::Value(snap_regs[dst_reg]));
+                                }
+                                1 => {
+                                    let val = shadow_regs[dst_reg];
+                                    shadow_regs[dst_reg] = zero_val;
+                                    slot_outcomes.insert(unit.unit_slot, SlotOutcome::Value(val));
+                                    writes_this_bundle.push((
+                                        dst_reg as u8,
+                                        val,
+                                        unit_guards.clone(),
+                                        0,
+                                        origin,
+                                    ));
+                                }
+                                2 => {
+                                    let val = shadow_regs[dst_reg];
+                                    slot_outcomes.insert(unit.unit_slot, SlotOutcome::Value(val));
+                                    writes_this_bundle.push((
+                                        dst_reg as u8,
+                                        val,
+                                        unit_guards.clone(),
+                                        0,
+                                        origin,
+                                    ));
+                                }
+                                _ => {}
+                            }
                         }
                         Some(BridgeAction::Map(mapping)) => {
                             let is_effectful = mapping.outputs.is_empty()

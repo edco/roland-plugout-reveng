@@ -88,6 +88,15 @@ def pack_bundle_slots(
         meta = inst_meta[iid]
         imms = [dict(im) for im in meta.get("imms", ())]
         mn = o["mnemonic"]
+        if mn in ("pow2", "pow2_lo"):
+            eff_imms_by_op[iid] = []
+            continue
+        if mn == "hset":
+            for im in imms:
+                val = table.raw_decode(im["raw"])
+                n_int = int(round(val * 16384.0))
+                if n_int >= (1 << im["bits"]) and im["bits"] < 24:
+                    im["bits"] = 24
         if meta.get("family") == "mac" and mn in table.variants_by_mnemonic:
             cbits = table.variants_by_mnemonic[mn][0].coef_bits
             if cbits is not None:
@@ -301,6 +310,20 @@ def format_unit_tokens(
         # (never when `W` is an immediate, which leaves `in_regs = [X, Y, Z]`).
         in_regs[-2], in_regs[-1] = in_regs[-1], in_regs[-2]
         in_neg[-2], in_neg[-1] = in_neg[-1], in_neg[-2]
+
+    if mnem in ("pow2", "pow2_lo"):
+        # `transfer.pow2` (`rD <- 2^(Y - 1)`) / `transfer.pow2_lo` (`rD <- 2^(Y - 17)`):
+        # alternate zero-imm-byte lowering for `mov rD, #2^k`.
+        import math
+        raw_val = meta["imms"][0]["raw"]
+        exp_bits = (raw_val >> 29) & 3
+        mant = raw_val & ((1 << 29) - 1)
+        fval = mant * (2.0 ** (-32 + 4 * exp_bits))
+        if raw_val & 0x8000_0000:
+            fval = -fval
+        k = int(round(math.log2(fval)))
+        y_val = k + (1 if mnem == "pow2" else 17)
+        return f"{mnem} {fmt_reg(out_regs[0])}, {y_val}"
 
     in_cursor = 0
     tokens: list[str] = []
