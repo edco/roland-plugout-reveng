@@ -112,7 +112,8 @@ j = ⌊(m − 1)·16⌋ for m ∈ [1, 4), value = Q[j]/512, `Q[j] = round(512 / 
 | `{8+d}f4Y` | rd ← r(Y & 7) (sign bit of Y ignored). Roland also uses it as rd ← rd (`bf4b`, `df4d`, `ff4f`, with `89ba`): no other effect found on the master |
 | `{8+d}f5c` | rd ← **delay-ring write position**: counts down 1/16384 per sample (96 000 samples/s), mod 512, own value per DSP; independent of rd and h4. Not used by Roland |
 | `{8+d}f5Y`, Y ≠ c | reads 0 on the master (`9f5d`: a per-DSP constant, 0.0007 on DSP3, 1.8746 on DSP4) and on the slaves' DCO2 slot (`cf54`, `cf55`: SAW × value = silence, by audio). Roland uses `cf54` (JX DCO2 slot, as a weight): probably set up by Roland's own main program **[unknown]**. `cf5c` is non-zero on the slaves too |
-| `{8+d}f6Y`, Y = c–f | **rd ← (rd + h(Y − 8)) mod 512**: `f6c` + h4 (delay base, §9.1), `f6d` + h5, `f6e` + h6, `f6f` + h7 (JX: `af6f` = index + h7, wrapped at 8 with cmp/C). Y < 8: no change |
+| `{8+d}f6Y`, Y = c–f | **rd ← (rd + h(Y − 8)) mod 512**: `f6c` + h4 (delay base, §9.1), `f6d` + h5, `f6e` + h6, `f6f` + h7 (JX: `af6f` = index + h7, wrapped at 8 with cmp/C) |
+| `{8+d}f6Y`, Y = 0–7 | **per-register shadow bank (measured 2026-12-21, live DSP5)**: `Y=0` saves `shadow[d] ← pre-bundle r[d]` (leaves `r[d]` unchanged; same-bundle `mul+f6_0` sees pre-mul value); `Y=1` pops `r[d] ← shadow[d]; shadow[d] ← 0`; `Y=2` peeks `r[d] ← shadow[d]`; `Y=3..7` no-op. Verified across `r0, r1, r4, r5` (used extensively in `stock:42` `k42_band_bank`, `k42_band_bank2`, `k42_synth_bank_ext`) |
 | `{8+d}f7Y` | **measured 2026-10-17: no effect on registers, flags, memory addressing (banks 0/5) or audio (slaves: a SAW with Roland-style `ef75`/`ef74` voice sections sounds identical); each costs one cycle (`dspbudget.py marker`: same budget edge as single ops); no ARM code refers to them**. Section markers. `0a02 ff70` = program start and end (SYSTEM-1 programs start with `ff71`); **`ef75` opens and `ef74` closes a per-voice section** (layout of every two-voice program: input stores, `ef75`, voice A, `ef74 ef75`, voice B, `ef74`, output stores, end). Their hardware role (scheduling / sync) is not visible to the DSP |
 
 ## 7. MAC semantics **[exact on the measured cases]**
@@ -123,7 +124,7 @@ P2 = c · Z          (c = rC or immediate per op2; Z = ±rZ)
 rD ← (op1 & 1 ? −P1 : P1) + (op1 & 2 ? W : 0) + (op1 & 4 ? P2 : 0)
 special case: op2 = 000 and op1 ∈ {6,7}: no products → rD ← ±rX + W + Z (2026-10-17: with an immediate Y the
 P1 product stays: ±imm·rX + W + Z; op1 ∈ {4,5} keeps both products with op2 = 000; op2 = 001 always multiplies:
-op2 bit 9 enables the products in the W modes) [measured, `re/dspmacfit.py`; re-measured 2026-10-20: `mac_p1p2c0` with op1 = 6 gives X + W + Z]
+op2 bit 9 enables the products in the W modes) [measured, `re/dspmacfit.py`; re-measured 2026-12-21 on live DSP5 (`stock:42` `b458`/`b466`): `mac_p1p2c0` (`0x3c89, 0x2003`) keeps its `rX·rY` product → `r3 ← r2·r1 + r3 + r2`; `mac_p1p2wp2c0` (`0x1e4f, 0x1000`) computes `rD ← r0 + r1` (independent of `r4`), matching `stock:42` `b466` `x - x·c087 + st` bit-exact across `s=1,2,4`]
 op1 ∈ {0,1}: no write
 D ≥ 8: r(D−8) ← result / 2                                   [measured 2026-10-16, random operands]
 op2 = 010: c = imm16 (modes of c: 00 rC, 01 imm16, 10 imm24, 11 imm32); op2 = 011: unknown (constant result)
