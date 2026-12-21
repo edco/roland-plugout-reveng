@@ -7,7 +7,7 @@ use crate::bridge::{
 };
 use crate::bridge_validate::{IsaDoc, IsaFamily, IsaVariant, ValidatedIsa};
 use crate::ir::{
-    Block, BlockId, CondCode, CondPred, FlagGroup, Inst, InstId, JumpTarget, Kernel,
+    Block, BlockId, CallTarget, CondCode, CondPred, FlagGroup, Inst, InstId, JumpTarget, Kernel,
     MacTerm, MemAddr, MemBank, MemRef, Op, Operand, PokedDecl, Terminator, ValueId,
 };
 use crate::numfmt::{DspWord, ImmWidth};
@@ -43,6 +43,22 @@ pub struct InstNodeJson {
     pub origin_regs: BTreeMap<u32, u8>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallTargetJson {
+    Sym { name: String },
+    Abs { addr: u16 },
+}
+
+impl From<&CallTarget> for CallTargetJson {
+    fn from(t: &CallTarget) -> Self {
+        match t {
+            CallTarget::Sym(name) => Self::Sym { name: name.clone() },
+            CallTarget::Abs(addr) => Self::Abs { addr: *addr },
+        }
+    }
+}
+
 /// Per-instruction operand payload consumed by `sched/emit_asm.py`.
 #[derive(Clone, Debug, Serialize)]
 pub struct InstMetaJson {
@@ -54,6 +70,12 @@ pub struct InstMetaJson {
     pub hreg: Option<u8>,
     pub cond_negate: bool,
     pub jump_target_block: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_target: Option<CallTargetJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_false_target: Option<CallTargetJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_cond_cc: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -199,7 +221,6 @@ pub fn export_kernel_bundle(
     pinned_by_block: &BTreeMap<BlockId, BTreeMap<u32, u8>>,
 ) -> Result<ExportedKernel, ExportError> {
     let mut work = kernel.clone();
-    let (live_in_map, live_out_map) = compute_block_liveness(&work);
     let reserved_addrs = collect_fixed_addrs(&work);
 
     let rules = EmittableRules::build(isa, bridge, validated);
@@ -210,6 +231,20 @@ pub fn export_kernel_bundle(
     let mut next_val = work.num_values;
     let mut next_inst = max_inst_id(&work) + 1;
     let mut scratch_alloc = ScratchAllocator::new(&cfg.scratch_pool, &reserved_addrs);
+
+    // 0. Caller-save spill any SSA value live across a subroutine call BEFORE liveness
+    //    propagation so downstream blocks seamlessly reference the reloaded `ValueId`.
+    if cfg.allow_spill {
+        spill_live_across_calls_kernel(
+            &mut work,
+            &mut scratch_alloc,
+            &mut next_val,
+            &mut next_inst,
+        )?;
+        work.num_values = next_val;
+    }
+
+    let (live_in_map, live_out_map) = compute_block_liveness(&work);
 
     for bi in 0..work.blocks.len() {
         let bid = work.blocks[bi].id;
@@ -663,10 +698,22 @@ fn export_single_block(
     let mut deps = build_dep_edges(blk, &def_inst_of_val, cfg)?;
 
     // Emit a synthetic `jmp` node for non-return terminators (co-issuable on final cycle).
+    // Blocks are emitted linearly in `BlockId` order, so when `if_true` is the immediately
+    // following fall-through block (`blk.id + 1`), branch to `if_false` when `!cond`!
     let term_info = match &blk.term {
         Terminator::Return => None,
+        Terminator::Jump(t) if t.block.0 == blk.id.0 + 1 => None, // pure fall-through!
         Terminator::Jump(t) => Some((None, t.block.0)),
-        Terminator::Branch { cond, if_true, .. } => Some((Some(*cond), if_true.block.0)),
+        Terminator::Branch { cond, if_true, if_false } => {
+            if if_true.block.0 == blk.id.0 + 1 {
+                Some((
+                    Some(CondPred { cc: cond.cc, negate: !cond.negate }),
+                    if_false.block.0,
+                ))
+            } else {
+                Some((Some(*cond), if_true.block.0))
+            }
+        }
     };
     if let Some((maybe_cond, target_blk)) = term_info {
         let jmp_id = *next_inst;
@@ -682,6 +729,9 @@ fn export_single_block(
                 hreg: None,
                 cond_negate: maybe_cond.map(|c| c.negate).unwrap_or(false),
                 jump_target_block: Some(target_blk),
+                call_target: None,
+                call_false_target: None,
+                call_cond_cc: None,
             },
         );
         inst_nodes.push(InstNodeJson {
@@ -707,14 +757,19 @@ fn export_single_block(
             origin_regs: BTreeMap::new(),
         });
 
-        // `jmp` executes no earlier than any instruction in the block (and >= +2 after SetFlags).
+        // `jmp` executes no earlier than any instruction in the block (and >= +2 after SetFlags;
+        // >= +1 after solo control ops `Call`/`CallIfElse`/`TailCall`/`Ret`).
         for inst in &blk.insts {
             let needs_prior_flags = maybe_cond.is_some()
                 && matches!(inst.op, Op::SetFlags { .. } | Op::Opaque { .. });
+            let is_ctrl = matches!(
+                inst.op,
+                Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+            );
             deps.push(DepEdgeJson {
                 src_inst: inst.id.0,
                 dst_inst: jmp_id,
-                min_delta: if needs_prior_flags { 2 } else { 0 },
+                min_delta: if needs_prior_flags { 2 } else if is_ctrl { 1 } else { 0 },
                 exact_delta: None,
             });
         }
@@ -748,6 +803,50 @@ fn enumerate_candidates(
         Op::Nop => Ok(vec![CandidateJson {
             mnemonic: "noop".into(),
             unit: "NONE".into(),
+            uses_ref: false,
+            imm_byte_sizes: Vec::new(),
+            latency: 0,
+            rmw_pairs: Vec::new(),
+            fixed_regs: Vec::new(),
+            adj_regs: Vec::new(),
+        }]),
+
+        Op::Call { .. } => Ok(vec![CandidateJson {
+            mnemonic: "call".into(),
+            unit: "C".into(),
+            uses_ref: false,
+            imm_byte_sizes: Vec::new(),
+            latency: 0,
+            rmw_pairs: Vec::new(),
+            fixed_regs: Vec::new(),
+            adj_regs: Vec::new(),
+        }]),
+
+        Op::CallIfElse { .. } => Ok(vec![CandidateJson {
+            mnemonic: "call_if_else".into(),
+            unit: "C".into(),
+            uses_ref: false,
+            imm_byte_sizes: Vec::new(),
+            latency: 0,
+            rmw_pairs: Vec::new(),
+            fixed_regs: Vec::new(),
+            adj_regs: Vec::new(),
+        }]),
+
+        Op::TailCall { .. } => Ok(vec![CandidateJson {
+            mnemonic: "jmp_abs".into(),
+            unit: "C".into(),
+            uses_ref: false,
+            imm_byte_sizes: Vec::new(),
+            latency: 0,
+            rmw_pairs: Vec::new(),
+            fixed_regs: Vec::new(),
+            adj_regs: Vec::new(),
+        }]),
+
+        Op::Ret => Ok(vec![CandidateJson {
+            mnemonic: "ret".into(),
+            unit: "C".into(),
             uses_ref: false,
             imm_byte_sizes: Vec::new(),
             latency: 0,
@@ -1433,9 +1532,9 @@ fn build_dep_edges(
             }
         }
 
-        // 1. Flag reads from `inst.pred` or `Op::Select`.
+        // 1. Flag reads from `inst.pred`, `Op::Select`, or `Op::CallIfElse`.
         let pred_cc = match (&inst.op, inst.pred) {
-            (Op::Select { cond, .. }, _) => Some(cond.cc),
+            (Op::Select { cond, .. }, _) | (Op::CallIfElse { cond, .. }, _) => Some(cond.cc),
             (_, Some(p)) => Some(p.cc),
             _ => None,
         };
@@ -1579,7 +1678,8 @@ fn build_dep_edges(
                 for r in flag_reads[gi].drain(..) { add_edge(r, id, 1, None); }
                 flag_write[gi] = Some(id);
             }
-            Op::Opaque { .. } => {
+            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+            | Op::Opaque { .. } => {
                 // Full barrier against all prior tracked state.
                 for bt in &mut banks {
                     for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
@@ -1766,6 +1866,7 @@ fn op_family_hint(op: &Op, candidates: &[CandidateJson]) -> String {
         | Op::Dsp6EnvWrite { .. } => "transfer".into(),
         Op::SetHReg { .. } => "hreg".into(),
         Op::SetFlags { .. } => "cond".into(),
+        Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret => "jmp".into(),
         Op::Mac { .. } => "mac".into(),
         Op::DivSeed { .. }
         | Op::RecipSeed(_)
@@ -1914,6 +2015,19 @@ fn build_inst_meta(
         _ => {}
     }
 
+    let (call_target, call_false_target, call_cond_cc, final_cond_negate) = match &inst.op {
+        Op::Call { target } | Op::TailCall { target } => {
+            (Some(CallTargetJson::from(target)), None, None, cond_negate)
+        }
+        Op::CallIfElse { cond, on_true, on_false } => (
+            Some(CallTargetJson::from(on_true)),
+            Some(CallTargetJson::from(on_false)),
+            Some(cond.cc.0),
+            cond.negate,
+        ),
+        _ => (None, None, None, cond_negate),
+    };
+
     InstMetaJson {
         family,
         in_neg,
@@ -1921,8 +2035,11 @@ fn build_inst_meta(
         imms,
         numbers,
         hreg,
-        cond_negate,
+        cond_negate: final_cond_negate,
         jump_target_block: None,
+        call_target,
+        call_false_target,
+        call_cond_cc,
     }
 }
 
@@ -2061,7 +2178,15 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
             for op in inputs { c |= rw_op(op, f, t); }
             c
         }
-        Op::LoadDirect(_) | Op::LoadIndexed { .. } | Op::SetFlags { .. } | Op::ReadF5 { .. } | Op::Nop => false,
+        Op::LoadDirect(_)
+        | Op::LoadIndexed { .. }
+        | Op::SetFlags { .. }
+        | Op::ReadF5 { .. }
+        | Op::Call { .. }
+        | Op::CallIfElse { .. }
+        | Op::TailCall { .. }
+        | Op::Ret
+        | Op::Nop => false,
     }
 }
 
@@ -2349,7 +2474,8 @@ fn sink_readonly_loads(blk: &mut Block, live_out: &BTreeSet<u32>) {
             Op::StoreDirect { addr: MemRef::Sym { .. }, .. } => true,
             Op::StoreIndexed { bank, .. } | Op::StoreRegIndirect { bank, .. } => *bank == addr.bank,
             Op::TapRequest { .. } => addr.bank == MemBank::Bank2,
-            Op::Opaque { .. } => true,
+            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret
+            | Op::Opaque { .. } => true,
             _ => false,
         });
         if !blocked {
@@ -2357,6 +2483,176 @@ fn sink_readonly_loads(blk: &mut Block, live_out: &BTreeSet<u32>) {
             blk.insts.insert(first_use - 1, ld);
         }
     }
+}
+
+/// Caller-save spill any SSA value live across a subroutine call (`Op::Call` / `Op::CallIfElse`)
+/// across all blocks of a kernel, updating downstream blocks whenever a cross-block value is reloaded.
+fn spill_live_across_calls_kernel(
+    kernel: &mut Kernel,
+    scratch_alloc: &mut ScratchAllocator,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) -> Result<(), ExportError> {
+    for bi in 0..kernel.blocks.len() {
+        let (_li, lo_map) = compute_block_liveness(kernel);
+        let bid = kernel.blocks[bi].id;
+        let live_out = lo_map.get(&bid).cloned().unwrap_or_default();
+        let rewrites = spill_live_across_calls(
+            &mut kernel.blocks[bi],
+            &live_out,
+            scratch_alloc,
+            next_val,
+            next_inst,
+        )?;
+        if !rewrites.is_empty() {
+            for bj in (bi + 1)..kernel.blocks.len() {
+                for &(old_v, new_v) in &rewrites {
+                    for inst in &mut kernel.blocks[bj].insts {
+                        rewrite_inst_val(inst, old_v, new_v);
+                    }
+                    match &mut kernel.blocks[bj].term {
+                        Terminator::Jump(t) => {
+                            for a in &mut t.args {
+                                if a.0 == old_v { *a = ValueId(new_v); }
+                            }
+                        }
+                        Terminator::Branch { if_true, if_false, .. } => {
+                            for t in [if_true, if_false] {
+                                for a in &mut t.args {
+                                    if a.0 == old_v { *a = ValueId(new_v); }
+                                }
+                            }
+                        }
+                        Terminator::Return => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Caller-save spill any SSA value live across a subroutine call (`Op::Call` / `Op::CallIfElse`).
+/// BMC DSP subroutines share `r0..r7` with no hardware data stack; spilling live values into
+/// Bank-1 scratch before the call and reloading after makes calling subroutines completely safe.
+fn spill_live_across_calls(
+    blk: &mut Block,
+    live_out: &BTreeSet<u32>,
+    scratch_alloc: &mut ScratchAllocator,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) -> Result<Vec<(u32, u32)>, ExportError> {
+    let mut all_rewrites: Vec<(u32, u32)> = Vec::new();
+    let mut i = 0usize;
+    while i < blk.insts.len() {
+        let is_call = matches!(blk.insts[i].op, Op::Call { .. } | Op::CallIfElse { .. });
+        if !is_call {
+            i += 1;
+            continue;
+        }
+
+        // Values defined strictly before `i` (or block params).
+        let mut defined_before: BTreeSet<u32> = blk.params.iter().map(|v| v.0).collect();
+        for inst in &blk.insts[..i] {
+            for &r in &inst.results {
+                defined_before.insert(r.0);
+            }
+        }
+
+        // Values used strictly after `i` (or in `live_out`).
+        let mut used_after: BTreeSet<u32> = live_out.clone();
+        for inst in &blk.insts[(i + 1)..] {
+            for v in inst_reads(inst) {
+                used_after.insert(v);
+            }
+        }
+
+        let to_spill: Vec<u32> = defined_before.intersection(&used_after).copied().collect();
+        if to_spill.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Insert stores right before call `i`, reloads right after call `i`, and rewrite later uses.
+        let mut pre_stores = Vec::with_capacity(to_spill.len());
+        let mut post_loads = Vec::with_capacity(to_spill.len());
+        let mut rewrites: Vec<(u32, u32)> = Vec::with_capacity(to_spill.len());
+
+        for v in to_spill {
+            let slot = scratch_alloc.alloc().ok_or(ExportError::OutOfScratchSlots {
+                block: blk.id,
+                value_id: v,
+            })?;
+            let st_id = InstId(*next_inst);
+            *next_inst += 1;
+            pre_stores.push(Inst {
+                id: st_id,
+                results: Vec::new(),
+                pred: None,
+                op: Op::StoreDirect {
+                    addr: MemRef::Fixed(slot),
+                    val: Operand::Val(ValueId(v)),
+                },
+                origin: None,
+            });
+
+            let reload_val = ValueId(*next_val);
+            *next_val += 1;
+            let ld_id = InstId(*next_inst);
+            *next_inst += 1;
+            post_loads.push(Inst {
+                id: ld_id,
+                results: vec![reload_val],
+                pred: None,
+                op: Op::LoadDirect(MemRef::Fixed(slot)),
+                origin: None,
+            });
+            rewrites.push((v, reload_val.0));
+        }
+
+        let n_pre = pre_stores.len();
+        let n_post = post_loads.len();
+
+        // Splice stores before `i`, then reloads after `i + n_pre`.
+        let tail = blk.insts.split_off(i);
+        blk.insts.extend(pre_stores);
+        let mut tail_iter = tail.into_iter();
+        let call_inst = tail_iter.next().unwrap();
+        blk.insts.push(call_inst);
+        blk.insts.extend(post_loads);
+        let after_start = blk.insts.len();
+        blk.insts.extend(tail_iter);
+
+        for inst in &mut blk.insts[after_start..] {
+            for &(old_v, new_v) in &rewrites {
+                rewrite_inst_val(inst, old_v, new_v);
+            }
+        }
+        // Also rewrite terminator args if any spilled value flows to a block param.
+        match &mut blk.term {
+            Terminator::Jump(t) => {
+                for a in &mut t.args {
+                    if let Some(&(_, nv)) = rewrites.iter().find(|&&(ov, _)| ov == a.0) {
+                        *a = ValueId(nv);
+                    }
+                }
+            }
+            Terminator::Branch { if_true, if_false, .. } => {
+                for t in [if_true, if_false] {
+                    for a in &mut t.args {
+                        if let Some(&(_, nv)) = rewrites.iter().find(|&&(ov, _)| ov == a.0) {
+                            *a = ValueId(nv);
+                        }
+                    }
+                }
+            }
+            Terminator::Return => {}
+        }
+
+        all_rewrites.extend(rewrites);
+        i += n_pre + 1 + n_post;
+    }
+    Ok(all_rewrites)
 }
 
 /// Remove dead pure `LoadDirect` / `Mov` instructions left behind after Stage A rematerialization.

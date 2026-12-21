@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod bridge_validate;
 pub mod lift;
 pub mod edsl;
+pub mod program;
 pub mod system;
 pub mod sched_export;
 

@@ -168,6 +168,15 @@ impl FlagGroup {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CondCode(pub u8);
 
+/// Target of an absolute `call` (`0x00aY`) or `jmp_abs` (`0x008Y`).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum CallTarget {
+    /// Symbolic subroutine name resolved by the multi-section linker / packer.
+    Sym(String),
+    /// Fixed 16-bit 0-based PRG halfword address (e.g. resident/stock `0x5800`, `0x6000`).
+    Abs(u16),
+}
+
 /// Predication guard derived from a `cond` unit word.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CondPred {
@@ -436,6 +445,27 @@ pub enum Op {
         on_false: Operand,
     },
 
+    // --- Subroutines & Absolute Control Flow ---
+    /// Subroutine call (`0x00aY <target>`), optionally predicated by `Inst::pred`.
+    /// A 1-bundle delay slot is emitted automatically after the call bundle.
+    Call {
+        target: CallTarget,
+    },
+    /// Fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
+    /// When `cond` is true, calls `on_true`; when false, calls `on_false`.
+    CallIfElse {
+        cond: CondPred,
+        on_true: CallTarget,
+        on_false: CallTarget,
+    },
+    /// Tail call / absolute jump without link (`0x008Y <target>`), optionally predicated.
+    TailCall {
+        target: CallTarget,
+    },
+    /// Subroutine return (`0x00f8`), optionally predicated (`return_if(cond)`).
+    /// A 1-bundle delay slot is emitted automatically after the return bundle.
+    Ret,
+
     // --- Structural / Uncertified ---
     /// `f7` section marker / `noop`
     Nop,
@@ -461,6 +491,10 @@ impl Op {
             | Self::Dsp6EnvWrite { .. }
             | Self::Cmp(_, _)
             | Self::SetFlags { .. }
+            | Self::Call { .. }
+            | Self::CallIfElse { .. }
+            | Self::TailCall { .. }
+            | Self::Ret
             | Self::Nop => 0,
 
             Self::Frexp(_) | Self::ExpSplit(_) | Self::Log2Split(_) => 2,
@@ -596,6 +630,10 @@ impl Op {
             | Self::LoadDirect(_)
             | Self::LoadIndexed { .. }
             | Self::SetFlags { src: None, .. }
+            | Self::Call { .. }
+            | Self::CallIfElse { .. }
+            | Self::TailCall { .. }
+            | Self::Ret
             | Self::Nop => {}
         }
     }
@@ -648,7 +686,8 @@ impl Op {
                 }
             }
             Self::ReadF5 { .. } => set.reads.push(Effect::DelayTap),
-            Self::Opaque { .. } => {
+            Self::Call { .. } | Self::CallIfElse { .. } | Self::TailCall { .. } | Self::Ret
+            | Self::Opaque { .. } => {
                 set.reads.push(Effect::All);
                 set.writes.push(Effect::All);
             }

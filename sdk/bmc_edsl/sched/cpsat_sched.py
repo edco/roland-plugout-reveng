@@ -39,7 +39,21 @@ except ImportError:
     HAS_ORTOOLS = False
 
 UNITS = ("A", "B", "M", "T", "C")
+SOLO_CTRL_MNEMS = frozenset(("call", "call_if_else", "jmp_abs", "ret"))
 NUM_REGS = 8
+
+
+def _ctrl_c_weight(mnemonic: str) -> int:
+    # `call_if_else` expands to 3 C-unit words (`00a0`, `00a2`, `cond`) in class 0x1D8 (`CCC`).
+    return 3 if mnemonic == "call_if_else" else 1
+
+
+def _jmp_slot_weight(mnemonic: str) -> int:
+    if mnemonic == "call_if_else":
+        return 2
+    if mnemonic in ("jmp", "call", "jmp_abs"):
+        return 1
+    return 0
 MAX_BODY_WORDS = 31
 MAX_REF_SLOTS = 8
 MAX_IMM_START_BYTE = 15
@@ -477,6 +491,11 @@ def list_schedule_block(
                 return False
 
             trial_ops = cur_ops + group_members
+            if len(trial_ops) > 1 and any(
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic in SOLO_CTRL_MNEMS
+                for m in trial_ops
+            ):
+                return False
             unit_counts = [0, 0, 0, 0, 0]
             n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = 0
             n_non_r_mac_c = 0
@@ -493,11 +512,12 @@ def list_schedule_block(
                 if cand.mnemonic == "hset":
                     n_hset += 1
                 if cand.unit in UNITS:
-                    unit_counts[UNITS.index(cand.unit)] += 1
+                    unit_counts[UNITS.index(cand.unit)] += (
+                        _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
+                    )
                 if cand.unit == "M":
                     n_mac += 1
-                if cand.mnemonic == "jmp":
-                    n_jmp += 1
+                n_jmp += _jmp_slot_weight(cand.mnemonic)
                 if cand.uses_ref:
                     n_ref += 1
                 if cand.imm_byte_sizes:
@@ -688,6 +708,11 @@ def _inorder_schedule_block(
                     continue
 
                 trial_ops = cur_ops + grp
+                if len(trial_ops) > 1 and any(
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic in SOLO_CTRL_MNEMS
+                    for m in trial_ops
+                ):
+                    continue
                 unit_counts = [0, 0, 0, 0, 0]
                 n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = 0
                 cc_true: dict[int, int] = defaultdict(int)
@@ -700,11 +725,12 @@ def _inorder_schedule_block(
                     if cand.mnemonic == "hset":
                         n_hset += 1
                     if cand.unit in UNITS:
-                        unit_counts[UNITS.index(cand.unit)] += 1
+                        unit_counts[UNITS.index(cand.unit)] += (
+                            _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
+                        )
                     if cand.unit == "M":
                         n_mac += 1
-                    if cand.mnemonic == "jmp":
-                        n_jmp += 1
+                    n_jmp += _jmp_slot_weight(cand.mnemonic)
                     if cand.uses_ref:
                         n_ref += 1
                     if cand.imm_byte_sizes:
@@ -1165,7 +1191,8 @@ def schedule_block_cpsat(
     ]
 
     ref_cands: list[tuple[int, int]] = []
-    jmp_cands: list[tuple[int, int]] = []
+    jmp_cands: list[tuple[int, int, int]] = []
+    solo_ctrl_cands: list[tuple[int, int]] = []
     non_r_mac_c_cands: list[tuple[int, int]] = []
     imm_cands: list[tuple[int, int, int, int]] = []
     unit_cands: dict[str, list[tuple[int, int]]] = {u: [] for u in UNITS}
@@ -1176,8 +1203,11 @@ def schedule_block_cpsat(
                 unit_cands[cand.unit].append((i, k))
             if cand.uses_ref:
                 ref_cands.append((i, k))
-            if cand.mnemonic == "jmp":
-                jmp_cands.append((i, k))
+            jw = _jmp_slot_weight(cand.mnemonic)
+            if jw > 0:
+                jmp_cands.append((i, k, jw))
+            if cand.mnemonic in SOLO_CTRL_MNEMS:
+                solo_ctrl_cands.append((i, k))
             if _cand_is_non_r_mac_c(cand):
                 non_r_mac_c_cands.append((i, k))
             if cand.imm_byte_sizes:
@@ -1211,7 +1241,9 @@ def schedule_block_cpsat(
 
         # Unit C capacity: explicit C ops + exact `cond` count = max(#true, #false) per cc.
         c_terms: list[cp_model.LinearExpr] = [
-            exec_cand[i][k][t] for i, k in unit_cands["C"] if t in exec_cand[i][k]
+            _ctrl_c_weight(prob.insts[i].candidates[k].mnemonic) * exec_cand[i][k][t]
+            for i, k in unit_cands["C"]
+            if t in exec_cand[i][k]
         ]
         for cc in all_ccs:
             t_terms = [exec_at[i][t] for i in insts_by_cc_true.get(cc, ()) if t in exec_at[i]]
@@ -1224,6 +1256,16 @@ def schedule_block_cpsat(
                     model.Add(need_cc >= sum(f_terms))
                 c_terms.append(need_cc)
         model.Add((sum(c_terms) if c_terms else 0) == caps_t[4])
+
+        # Solo control ops (`call`, `call_if_else`, `jmp_abs`, `ret`) never co-schedule with
+        # other instructions so delay-slot NOPs and `cond` skip indices remain unambiguous.
+        solo_terms = [exec_cand[i][k][t] for i, k in solo_ctrl_cands if t in exec_cand[i][k]]
+        if solo_terms:
+            all_ops_t = [exec_at[i][t] for i in range(n_insts) if t in exec_at[i]]
+            has_solo = model.NewBoolVar(f"solo_{t}")
+            model.Add(sum(solo_terms) == 1).OnlyEnforceIf(has_solo)
+            model.Add(sum(solo_terms) == 0).OnlyEnforceIf(has_solo.Not())
+            model.Add(sum(all_ops_t) == 1).OnlyEnforceIf(has_solo)
 
         # Per-bank transfer port cap: <= 2 reads / <= 2 writes per bank (Bank 5 DPC <= 1 read).
         for _, cap, idxs in active_bank_rws:
@@ -1256,7 +1298,7 @@ def schedule_block_cpsat(
         n_mac_t = model.NewIntVar(0, 4, f"nmac_{t}")
         model.Add(n_mac_t == (sum(mac_terms) if mac_terms else 0))
 
-        jmp_terms = [exec_cand[i][k][t] for i, k in jmp_cands if t in exec_cand[i][k]]
+        jmp_terms = [jw * exec_cand[i][k][t] for i, k, jw in jmp_cands if t in exec_cand[i][k]]
         n_jmp_t = model.NewIntVar(0, 2, f"njmp_{t}")
         model.Add(n_jmp_t == (sum(jmp_terms) if jmp_terms else 0))
 
@@ -1776,8 +1818,7 @@ def _build_schedule_output(
             cand = inst.candidates[chosen_cand[i]]
             if cand.unit == "M":
                 n_mac += 1
-            if cand.mnemonic == "jmp":
-                n_jmp += 1
+            n_jmp += _jmp_slot_weight(cand.mnemonic)
             if cand.uses_ref:
                 ref_ops.append(inst.inst_id)
             for idx_b, bsz in enumerate(cand.imm_byte_sizes):
@@ -1867,6 +1908,26 @@ def schedule_block(
     )
 
 
+def schedule_kernel_blocks(
+    raw_blocks: list[dict[str, Any]],
+    classes: list[CertifiedClass],
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    """Schedule all basic blocks of a kernel, propagating cross-block live value register pins."""
+    global_regs: dict[int, int] = {}
+    results: list[dict[str, Any]] = []
+    for raw_b in raw_blocks:
+        prob = parse_block_problem(raw_b)
+        for v in set(prob.live_in) | set(prob.live_out):
+            if v in global_regs and v not in prob.pinned_regs:
+                prob.pinned_regs[v] = global_regs[v]
+        sched = schedule_block(prob, classes, **kwargs)
+        for v_k, reg in sched.get("value_regs", {}).items():
+            global_regs[int(v_k)] = int(reg)
+        results.append(sched)
+    return results
+
+
 # =============================================================================
 # 7. CLI Entry Point
 # =============================================================================
@@ -1893,23 +1954,20 @@ def main() -> int:
 
     # Accept either a single BlockProblem or an ExportedKernel (`{"blocks": [...]}`).
     if "blocks" in raw:
-        results = [
-            schedule_block(
-                parse_block_problem(b),
-                classes,
-                mode=args.mode,
-                time_limit_s=args.time_limit,
-                num_workers=args.workers,
-                random_seed=args.seed,
-                max_cycles=args.max_cycles,
-                strict_no_regression=not args.allow_regression,
-                window_time_s=args.window_time,
-                max_passes=args.passes,
-                sweep=args.sweep,
-                relax_boundary=not args.no_relax_boundary,
-            )
-            for b in raw["blocks"]
-        ]
+        results = schedule_kernel_blocks(
+            raw["blocks"],
+            classes,
+            mode=args.mode,
+            time_limit_s=args.time_limit,
+            num_workers=args.workers,
+            random_seed=args.seed,
+            max_cycles=args.max_cycles,
+            strict_no_regression=not args.allow_regression,
+            window_time_s=args.window_time,
+            max_passes=args.passes,
+            sweep=args.sweep,
+            relax_boundary=not args.no_relax_boundary,
+        )
         ok = all(r["status"] in ("OPTIMAL", "FEASIBLE") for r in results)
         payload = json.dumps({"name": raw.get("name", ""), "blocks": results}, indent=2)
     else:

@@ -262,3 +262,67 @@ out_r.set(yr);
 2. **Poked immediates (`k.poked32`):** Zero coefficient `ld`s and zero registers spent on coefficients, while remaining ARM-patchable in PRG RAM.
 3. **Dense multi-unit interleaving:** `BiquadState::step_df1` reads each state cell once (`<= 2` Bank-0 reads/cycle), overlaps state shifts (`st`) with MACs, packs both channels' final `mad`s (`1 + 1 = 2` multipliers) in cycle 6, and retires all 4 final stores (`2` Bank-0 + `2` Bank-1) in cycle 7.
 
+---
+
+## Multi-Section Programs, Outlined Subroutines & High-Level Control Flow
+
+The BMC DSP hardware provides a full `C`-slot subroutine and control-flow sub-ISA (live-verified on DSP5):
+- `call 0xNNNN` (`0x00aY`): pushes return PC (bundle after 1-bundle delay slot) and jumps to absolute PRG halfword `0xNNNN`.
+- `ret` (`0x00f8`): pops return PC with a 1-bundle delay slot; can be predicated by a sibling `cond` unit.
+- `jmp_abs 0xNNNN` (`0x008Y`): absolute jump without pushing a return link (1-bundle delay slot), used for tail calls.
+- Predicated dual-call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`): single-cycle two-way dispatch selecting between two subroutines.
+
+Rather than authoring raw addresses or manual `0x001F` barriers, use the plain-method `Program` builder (`bmc_edsl::program::Program`, re-exported in `bmc_edsl::prelude`).
+
+### Default Mode (Original Segments — Compiler & Linker Own Layout)
+
+```rust
+use bmc_edsl::prelude::*;
+
+let mut prog = Program::new("my_effect");
+
+// 1-arg -> 1-ret and 2-arg -> 1-ret subroutines:
+// Compiler allocates non-overlapping Bank-1 call-frame slots, auto-emits `ret` + delay slot,
+// and caller-save spills any SSA values live across `call` sites automatically.
+let soft_clip = prog.define_sub1("soft_clip", |_k, x| (x * 0.5).clamp(-0.5, 0.5));
+let mix2      = prog.define_sub2("mix2",      |_k, a, b| a * 0.75 + b * 0.25);
+
+// Void subroutines support early returns (`return_if`) and tail calls (`tail_call`).
+let tail_fn = prog.define_sub("tail_fn", |k| { k.slot(0x2005).set(0.75); });
+let guarded = prog.define_sub("guarded", |k| {
+    let x = k.slot(0x2010).get();
+    k.return_if(x.lt(0.0));          // `ret | cond 5, 1, 0`
+    k.slot(0x2000).set(x);
+    k.tail_call(&tail_fn);           // `jmp_abs <resolved>`
+});
+
+prog.set_main(|k| {
+    let in0 = k.slot(0x2010).get();
+    let in1 = k.slot(0x2011).get();
+    let sum = in0 + in1;             // safely spilled across calls automatically
+    let a = k.call1(&soft_clip, in0);
+    let b = k.call1(&soft_clip, in1);
+    let m = k.call2(&mix2, a, b);
+    k.call(&guarded);
+    k.call_if_else(in0.gt(0.0), &tail_fn, &guarded); // fused single-bundle `3b06` dual-call
+    k.switch_call(in1, &[(0.0, &tail_fn), (0.25, &guarded)], Some(&tail_fn));
+    k.slot(0x2002).set(m);
+    k.slot(0x2003).set(sum);
+});
+
+prog.validate()?;
+```
+
+Compile and link the exported `Program` JSON with `sched/link_program.py`:
+- Places `main` in section 0, appends the silicon-required `f7 r7, r0` (`0x0a02 0xff70`) halt before `[0x001F, 0x0001]`, packs `SubPlacement::Auto` subroutines tightly after the barrier, and patches every symbolic `call` / `jmp_abs` slot word to its exact 0-based `PRG` halfword address.
+- Simulate the full multi-section program in Rust before touching silicon via `Interpreter::step_program(&prog, &mut state)`.
+
+### Explicit Opt-In Mode (Strict Stock Matching & Resident Hooks)
+
+When matching a stock Roland segment or calling resident firmware entry points, opt in explicitly:
+- `prog.declare_extern_sub("res_5800", 0x5800)` — binds a fixed 16-bit absolute `PRG` halfword address (`CallTarget::Abs(0x5800)`).
+- `prog.define_sub_at("sec1_ring", SubPlacement::AtHw { prg_hw: 0x3d33 }, |k| { ... })` — pads with `0x0001` NOPs to land at an exact halfword address (or errors if already past it).
+- `prog.define_sub_at("sec1_ring", SubPlacement::Section { index: 1 }, |k| { ... })` — pins the subroutine to an explicit `0x001F`-delimited section.
+- `Cond::from_cc(CondCode(4))` — references a raw 5-bit hardware condition code directly (e.g. `k.call_if_else(Cond::from_cc(CondCode(4)), &res_5800, &sec1_ring)` emits verbatim `3b06 00a0 00a2 0812 3d33 5800`).
+
+

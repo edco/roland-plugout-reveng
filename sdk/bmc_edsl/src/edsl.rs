@@ -2,19 +2,26 @@ use std::cell::RefCell;
 use std::ops::{Add, Mul, Neg, Sub};
 
 use crate::ir::{
-    BitOp, Block, BlockId, CondCode, CondPred, CoreKind, FlagGroup, HReg, Inst, InstId,
-    JumpTarget, Kernel, MacTerm, MemAddr, MemBank, MemRef, Op, Operand, PokedDecl, PokedId,
-    RingShift, SlotRole, SymSlotDecl, SymSlotId, TapWidth, Terminator, ValueId,
+    BitOp, Block, BlockId, CallTarget, CondCode, CondPred, CoreKind, FlagGroup, HReg, Inst,
+    InstId, JumpTarget, Kernel, MacTerm, MemAddr, MemBank, MemRef, Op, Operand, PokedDecl,
+    PokedId, RingShift, SlotRole, SymSlotDecl, SymSlotId, TapWidth, Terminator, ValueId,
 };
 use crate::numfmt::{DspWord, ImmWidth};
 
-// Condition-code IDs passed to `HardwareHooks::eval_cond` (replace with your
-// measured `re/dspcsweep.py` 5-bit `cc` indices for FlagGroup::G1).
-pub const CC_G1_GT: CondCode = CondCode(1);
-pub const CC_G1_GE: CondCode = CondCode(2);
-pub const CC_G1_LT: CondCode = CondCode(3);
-pub const CC_G1_LE: CondCode = CondCode(4);
-pub const CC_G1_EQ: CondCode = CondCode(5);
+// Silicon-verified Group 1 hardware condition codes (`4*g + k`, g = 1 -> cc 4..7;
+// live-verified on DSP5 2026-12-21 with `setflags 1, 1`):
+//   cc 4 = !Z (x != y),  !cc 4 = Z      (x == y)
+//   cc 5 = !N (x >= y),  !cc 5 = N      (x <  y)
+//   cc 6 = !V (no ovf),  !cc 6 = V      (overflow)
+//   cc 7 = N|Z (x <= y), !cc 7 = !(N|Z) (x >  y)
+pub const CC_G1_NE: CondCode = CondCode(4);
+pub const CC_G1_GE: CondCode = CondCode(5);
+pub const CC_G1_NV: CondCode = CondCode(6);
+pub const CC_G1_LE: CondCode = CondCode(7);
+// Legacy aliases kept for source compatibility with callers naming the condition code directly.
+pub const CC_G1_EQ: CondCode = CC_G1_NE;
+pub const CC_G1_LT: CondCode = CC_G1_GE;
+pub const CC_G1_GT: CondCode = CC_G1_LE;
 
 thread_local! {
     static CTX: RefCell<Option<BuilderState>> = const { RefCell::new(None) };
@@ -103,10 +110,11 @@ impl BiquadState {
 pub mod prelude {
     pub use super::{
         BiquadCoeffs, BiquadState, Cond, IntoSig, KernelBuilder, MacArg, Poked, Ring, Sig, Slot,
-        build_kernel, imm16, imm24, imm32, mac, mac_half, select, word,
+        Sub1, Sub2, SubRef, build_kernel, imm16, imm24, imm32, mac, mac_half, select, word,
     };
-    pub use crate::ir::{FlagGroup, HReg, Kernel, MemBank};
+    pub use crate::ir::{CallTarget, CondCode, FlagGroup, HReg, Kernel, MemBank};
     pub use crate::numfmt::{DspWord, ImmWidth};
+    pub use crate::program::{Program, SubPlacement};
 }
 
 // =============================================================================
@@ -145,8 +153,62 @@ pub struct Ring<const N: usize> {
 pub struct Cond(CondPred);
 
 impl Cond {
+    /// Reference a raw 5-bit hardware condition flag (e.g. `CondCode(4)` for G1 bit 0).
+    pub fn from_cc(cc: CondCode) -> Self {
+        Self(CondPred { cc, negate: false })
+    }
+
     pub fn not(self) -> Self {
         Self(CondPred { cc: self.0.cc, negate: !self.0.negate })
+    }
+}
+
+/// Handle to a void subroutine (either defined in a `Program` or external fixed PRG address).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct SubRef(pub(crate) CallTarget);
+
+impl SubRef {
+    /// Reference a symbolic subroutine defined in the same `Program`.
+    pub fn sym(name: &str) -> Self {
+        Self(CallTarget::Sym(name.into()))
+    }
+
+    /// Reference a fixed 16-bit absolute PRG halfword address (stock-matching / resident hook).
+    pub fn extern_at(prg_hw: u16) -> Self {
+        Self(CallTarget::Abs(prg_hw))
+    }
+
+    pub fn target(&self) -> &CallTarget {
+        &self.0
+    }
+}
+
+/// Handle to a 1-argument -> 1-return subroutine with compiler-allocated transfer slots.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Sub1 {
+    target: CallTarget,
+    arg0: MemRef,
+    ret0: MemRef,
+}
+
+impl Sub1 {
+    pub(crate) fn new(target: CallTarget, arg0: MemRef, ret0: MemRef) -> Self {
+        Self { target, arg0, ret0 }
+    }
+}
+
+/// Handle to a 2-argument -> 1-return subroutine with compiler-allocated transfer slots.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct Sub2 {
+    target: CallTarget,
+    arg0: MemRef,
+    arg1: MemRef,
+    ret0: MemRef,
+}
+
+impl Sub2 {
+    pub(crate) fn new(target: CallTarget, arg0: MemRef, arg1: MemRef, ret0: MemRef) -> Self {
+        Self { target, arg0, arg1, ret0 }
     }
 }
 
@@ -331,11 +393,12 @@ impl Sig {
         });
         Cond(CondPred { cc, negate: false })
     }
-    pub fn gt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_GT) }
+    pub fn gt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_LE).not() }
     pub fn ge(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_GE) }
-    pub fn lt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_LT) }
+    pub fn lt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_GE).not() }
     pub fn le(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_LE) }
-    pub fn eq(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_EQ) }
+    pub fn eq(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_NE).not() }
+    pub fn ne(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_NE) }
 }
 
 impl<R: IntoSig> Add<R> for Sig {
@@ -569,6 +632,98 @@ impl KernelBuilder {
         });
     }
 
+    // --- Subroutines, Early Returns & Structured Multi-Way Dispatch ---
+
+    /// Call a void subroutine (`call 0xNNNN`, 1-bundle delay slot inserted automatically).
+    pub fn call(&mut self, sub: &SubRef) {
+        with_ctx(|c| c.stmt_void(None, StmtOp::Call(sub.0.clone())));
+    }
+
+    /// Predicated call to a void subroutine (`call 0xNNNN | cond ...`).
+    pub fn call_if(&mut self, cond: Cond, sub: &SubRef) {
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Call(sub.0.clone())));
+    }
+
+    /// Fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
+    /// When `cond` is true, calls `on_true`; when false, calls `on_false`.
+    pub fn call_if_else(&mut self, cond: Cond, on_true: &SubRef, on_false: &SubRef) {
+        with_ctx(|c| {
+            c.stmt_void(None, StmtOp::CallIfElse(cond.0, on_true.0.clone(), on_false.0.clone()));
+        });
+    }
+
+    /// Call a 1-arg -> 1-ret subroutine (compiler-managed call-frame transfer).
+    pub fn call1(&mut self, sub: &Sub1, arg0: impl IntoSig) -> Sig {
+        let a0 = arg0.into_sig();
+        with_ctx(|c| {
+            c.stmt_void(None, StmtOp::StoreDirect(sub.arg0, a0));
+            c.stmt_void(None, StmtOp::Call(sub.target.clone()));
+            c.stmt_multi(StmtOp::LoadDirect(sub.ret0), 1)[0]
+        })
+    }
+
+    /// Call a 2-arg -> 1-ret subroutine (compiler-managed call-frame transfer).
+    pub fn call2(&mut self, sub: &Sub2, arg0: impl IntoSig, arg1: impl IntoSig) -> Sig {
+        let a0 = arg0.into_sig();
+        let a1 = arg1.into_sig();
+        with_ctx(|c| {
+            c.stmt_void(None, StmtOp::StoreDirect(sub.arg0, a0));
+            c.stmt_void(None, StmtOp::StoreDirect(sub.arg1, a1));
+            c.stmt_void(None, StmtOp::Call(sub.target.clone()));
+            c.stmt_multi(StmtOp::LoadDirect(sub.ret0), 1)[0]
+        })
+    }
+
+    /// Tail call / absolute jump without return link (`jmp_abs 0xNNNN`).
+    pub fn tail_call(&mut self, sub: &SubRef) {
+        with_ctx(|c| c.stmt_void(None, StmtOp::TailCall(sub.0.clone())));
+    }
+
+    /// Predicated tail call / absolute jump (`jmp_abs 0xNNNN | cond ...`).
+    pub fn tail_call_if(&mut self, cond: Cond, sub: &SubRef) {
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::TailCall(sub.0.clone())));
+    }
+
+    /// Unconditional return from subroutine (`ret`, `0x00f8`).
+    pub fn ret(&mut self) {
+        with_ctx(|c| c.stmt_void(None, StmtOp::Ret));
+    }
+
+    /// Predicated early return from subroutine (`ret | cond ...`).
+    pub fn return_if(&mut self, cond: Cond) {
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::Ret));
+    }
+
+    /// Structured multi-way dispatch over `selector == case_val` calling the matching subroutine.
+    pub fn switch_call(
+        &mut self,
+        selector: Sig,
+        cases: &[(f64, &SubRef)],
+        default: Option<&SubRef>,
+    ) {
+        fn emit_chain(
+            k: &mut KernelBuilder,
+            selector: Sig,
+            cases: &[(f64, SubRef)],
+            default: Option<SubRef>,
+        ) {
+            if let Some(((val, sub), rest)) = cases.split_first() {
+                let cond = selector.eq(*val);
+                let sub = sub.clone();
+                let rest_vec: Vec<(f64, SubRef)> = rest.to_vec();
+                k.branch(
+                    cond,
+                    move |k| k.call(&sub),
+                    move |k| emit_chain(k, selector, &rest_vec, default),
+                );
+            } else if let Some(def) = default {
+                k.call(&def);
+            }
+        }
+        let owned: Vec<(f64, SubRef)> = cases.iter().map(|(v, s)| (*v, (*s).clone())).collect();
+        emit_chain(self, selector, &owned, default.cloned());
+    }
+
     // --- Real multi-block CFG branches (`+ 'static` prevents capturing outer `&mut`) ---
 
     /// Emit a void multi-block CFG branch (`Terminator::Branch` + merge block).
@@ -579,24 +734,30 @@ impl KernelBuilder {
         on_true: impl FnOnce(&mut KernelBuilder) + 'static,
         on_false: impl FnOnce(&mut KernelBuilder) + 'static,
     ) {
-        let (else_b, merge_b) = with_ctx(|c| {
+        // Allocate blocks in topological fall-through order:
+        //   cur -> tb (= cur + 1) ... end_t -> eb (= end_t + 1) ... end_f -> mb (= end_f + 1)
+        // so arbitrarily nested branches always have `if_true == cur + 1` and `mb == end_f + 1`.
+        let (cur, tb) = with_ctx(|c| {
             let cur = c.cur_block;
-            let (tb, eb, mb) = (c.new_block(), c.new_block(), c.new_block());
-            c.blocks[cur.0 as usize].term = EdslTerm::Branch(cond.0, tb, eb);
+            let tb = c.new_block();
             c.cur_block = tb;
-            (eb, mb)
+            (cur, tb)
         });
         on_true(self);
-        with_ctx(|c| {
+        let end_t = with_ctx(|c| {
             let end_t = c.cur_block;
-            c.blocks[end_t.0 as usize].term = EdslTerm::Jump(merge_b, Vec::new());
-            c.cur_block = else_b;
+            let eb = c.new_block();
+            c.blocks[cur.0 as usize].term = EdslTerm::Branch(cond.0, tb, eb);
+            c.cur_block = eb;
+            end_t
         });
         on_false(self);
         with_ctx(|c| {
             let end_f = c.cur_block;
-            c.blocks[end_f.0 as usize].term = EdslTerm::Jump(merge_b, Vec::new());
-            c.cur_block = merge_b;
+            let mb = c.new_block();
+            c.blocks[end_t.0 as usize].term = EdslTerm::Jump(mb, Vec::new());
+            c.blocks[end_f.0 as usize].term = EdslTerm::Jump(mb, Vec::new());
+            c.cur_block = mb;
         });
     }
 
@@ -608,27 +769,30 @@ impl KernelBuilder {
         on_true: impl FnOnce(&mut KernelBuilder) -> T + 'static,
         on_false: impl FnOnce(&mut KernelBuilder) -> F + 'static,
     ) -> Sig {
-        let (else_b, merge_b, merged_sig) = with_ctx(|c| {
+        let (cur, tb) = with_ctx(|c| {
             let cur = c.cur_block;
-            let (tb, eb, mb) = (c.new_block(), c.new_block(), c.new_block());
-            let merged_sig = c.add_block_param(mb);
-            c.blocks[cur.0 as usize].term = EdslTerm::Branch(cond.0, tb, eb);
+            let tb = c.new_block();
             c.cur_block = tb;
-            (eb, mb, merged_sig)
+            (cur, tb)
         });
         let t_val = on_true(self).into_sig();
-        with_ctx(|c| {
+        let end_t = with_ctx(|c| {
             let end_t = c.cur_block;
-            c.blocks[end_t.0 as usize].term = EdslTerm::Jump(merge_b, vec![t_val]);
-            c.cur_block = else_b;
+            let eb = c.new_block();
+            c.blocks[cur.0 as usize].term = EdslTerm::Branch(cond.0, tb, eb);
+            c.cur_block = eb;
+            end_t
         });
         let f_val = on_false(self).into_sig();
         with_ctx(|c| {
             let end_f = c.cur_block;
-            c.blocks[end_f.0 as usize].term = EdslTerm::Jump(merge_b, vec![f_val]);
-            c.cur_block = merge_b;
-        });
-        merged_sig
+            let mb = c.new_block();
+            let merged_sig = c.add_block_param(mb);
+            c.blocks[end_t.0 as usize].term = EdslTerm::Jump(mb, vec![t_val]);
+            c.blocks[end_f.0 as usize].term = EdslTerm::Jump(mb, vec![f_val]);
+            c.cur_block = mb;
+            merged_sig
+        })
     }
 }
 
@@ -692,6 +856,10 @@ enum StmtOp {
     SqrtSplit(Sig),
     ExpSplit(Sig),
     Log2Split(Sig),
+    Call(CallTarget),
+    CallIfElse(CondPred, CallTarget, CallTarget),
+    TailCall(CallTarget),
+    Ret,
     Opaque(String, Vec<u16>, Vec<Sig>),
 }
 
@@ -939,7 +1107,14 @@ impl Lowerer {
                     StmtOp::Cmp(x, y) | StmtOp::DivSeed(x, y) => { mark(b, *x); mark(b, *y); }
                     StmtOp::Newton(d, d1, y) => { mark(b, *d); mark(b, *d1); mark(b, *y); }
                     StmtOp::Opaque(_, _, xs) => for &x in xs { mark(b, x); },
-                    StmtOp::LoadDirect(_) | StmtOp::LoadIndexed(..) | StmtOp::ReadF5(_) | StmtOp::SetFlags(_) => {}
+                    StmtOp::LoadDirect(_)
+                    | StmtOp::LoadIndexed(..)
+                    | StmtOp::ReadF5(_)
+                    | StmtOp::SetFlags(_)
+                    | StmtOp::Call(_)
+                    | StmtOp::CallIfElse(..)
+                    | StmtOp::TailCall(_)
+                    | StmtOp::Ret => {}
                 }
             }
             if let EdslTerm::Jump(_, args) = &blk.term {
@@ -963,11 +1138,11 @@ impl Lowerer {
         let pred = self.st.blocks[b].stmts[si].pred;
         let op = match &self.st.blocks[b].stmts[si].op {
             StmtOp::LoadDirect(r) => Op::LoadDirect(*r),
-            StmtOp::StoreDirect(r, v) => { let (r, v) = (*r, *v); Op::StoreDirect { addr: r, val: self.lower_operand(v) } }
+            StmtOp::StoreDirect(r, v) => { let (r, v) = (*r, *v); Op::StoreDirect { addr: r, val: Operand::Val(self.lower_val(v)) } }
             StmtOp::LoadIndexed(bk, h, o, pi) => Op::LoadIndexed { bank: *bk, hreg: *h, offset: *o, post_inc: *pi },
-            StmtOp::StoreIndexed(bk, h, o, v, pi) => { let (bk, h, o, v, pi) = (*bk, *h, *o, *v, *pi); Op::StoreIndexed { bank: bk, hreg: h, offset: o, val: self.lower_operand(v), post_inc: pi } }
+            StmtOp::StoreIndexed(bk, h, o, v, pi) => { let (bk, h, o, v, pi) = (*bk, *h, *o, *v, *pi); Op::StoreIndexed { bank: bk, hreg: h, offset: o, val: Operand::Val(self.lower_val(v)), post_inc: pi } }
             StmtOp::LoadRegIndirect(bk, a) => { let (bk, a) = (*bk, *a); Op::LoadRegIndirect { bank: bk, addr: self.lower_val(a) } }
-            StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: self.lower_operand(v) } }
+            StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: Operand::Val(self.lower_val(v)) } }
             StmtOp::ReadF5(y) => Op::ReadF5 { y: *y },
             StmtOp::AddHMod512(x, h) => { let (x, h) = (*x, *h); Op::AddHMod512 { d: self.lower_val(x), hreg: h } }
             StmtOp::SetHReg(h, v) => { let (h, v) = (*h, *v); Op::SetHReg { hreg: h, val: self.lower_operand(v) } }
@@ -982,6 +1157,14 @@ impl Lowerer {
             StmtOp::SqrtSplit(x) => { let x = *x; Op::SqrtSplit(self.lower_val(x)) }
             StmtOp::ExpSplit(x) => { let x = *x; Op::ExpSplit(self.lower_val(x)) }
             StmtOp::Log2Split(x) => { let x = *x; Op::Log2Split(self.lower_val(x)) }
+            StmtOp::Call(t) => Op::Call { target: t.clone() },
+            StmtOp::CallIfElse(cond, t, f) => Op::CallIfElse {
+                cond: *cond,
+                on_true: t.clone(),
+                on_false: f.clone(),
+            },
+            StmtOp::TailCall(t) => Op::TailCall { target: t.clone() },
+            StmtOp::Ret => Op::Ret,
             StmtOp::Opaque(tag, words, ins) => {
                 let (tag, words, ins) = (tag.clone(), words.clone(), ins.clone());
                 let n = self.st.blocks[b].stmts[si].results.len() as u8;

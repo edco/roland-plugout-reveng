@@ -1,14 +1,16 @@
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ir::{
-    BitOp, CondCode, CondPred, Inst, Kernel, MacTerm, MemAddr, MemBank, MemRef,
+    BitOp, CallTarget, CondCode, CondPred, Inst, Kernel, MacTerm, MemAddr, MemBank, MemRef,
     Op, Operand, PokedId, TapWidth, Terminator,
 };
 use crate::numfmt::{
     DspWord, ONE_Q64, TWO_Q64, ceil_word, eval_mac_q64, floor_word, pack_q64, product_q64,
     scale_pow2, trunc_to_i32, wrap_unit_q64,
 };
+use crate::program::Program;
 
 /// Architectural flag latch captured per condition group (1..5).
 /// Exact bit layout can be customized in `HardwareHooks::eval_cond`.
@@ -80,6 +82,9 @@ pub trait HardwareHooks {
     /// Fallback for `Op::Opaque` (uncertified `inferred`/`quarantine`/`raw` encodings).
     fn eval_opaque(&self, tag: &str, raw_words: &[u16], inputs: &[DspWord], num_outputs: usize)
         -> Vec<DspWord>;
+
+    /// Optional hook for `CallTarget::Abs(prg_hw)` (external/resident subroutines).
+    fn eval_extern_call(&self, _prg_hw: u16, _state: &mut MachineState) {}
 }
 
 /// Complete architectural state of one BMC DSP core across sample ticks.
@@ -172,12 +177,75 @@ impl<H: HardwareHooks> Interpreter<H> {
     /// Execute one sample tick of `kernel` against `state`, including end-of-sample
     /// Bank-0 ring shifts. Returns the number of IR instructions executed.
     pub fn step(&self, kernel: &Kernel, state: &mut MachineState) -> Result<usize, InterpError> {
+        let insts_run = self.exec_kernel(kernel, state, None, 0)?;
+        self.apply_ring_shifts(kernel, state);
+        Ok(insts_run)
+    }
+
+    /// Execute one sample tick of a multi-section `Program` (main + outlined subroutines).
+    pub fn step_program(
+        &self,
+        program: &Program,
+        state: &mut MachineState,
+    ) -> Result<usize, InterpError> {
+        let main = program.main.as_ref().expect("Program has no main kernel");
+        let subs: BTreeMap<&str, &Kernel> =
+            program.subs.iter().map(|s| (s.name.as_str(), &s.kernel)).collect();
+        let insts_run = self.exec_kernel(main, state, Some(&subs), 0)?;
+        self.apply_ring_shifts(main, state);
+        Ok(insts_run)
+    }
+
+    fn apply_ring_shifts(&self, kernel: &Kernel, state: &mut MachineState) {
+        // End-of-sample hardware ring shifts (e.g. Bank 0: [0088] <- [0087] <- [0086]).
+        for ring in &kernel.ring_shifts {
+            for pair in ring.addrs.windows(2).rev() {
+                let src = MemAddr { bank: ring.bank, offset: pair[0] };
+                let dst = MemAddr { bank: ring.bank, offset: pair[1] };
+                let v = state.read_mem(src);
+                state.write_mem(dst, v);
+            }
+        }
+        state.ring_pos = state.ring_pos.wrapping_add(1);
+    }
+
+    fn exec_call_target(
+        &self,
+        target: &CallTarget,
+        state: &mut MachineState,
+        subs: Option<&BTreeMap<&str, &Kernel>>,
+        depth: usize,
+    ) -> Result<usize, InterpError> {
+        if depth >= 16 {
+            return Err(InterpError::StepLimitExceeded);
+        }
+        match target {
+            CallTarget::Abs(addr) => {
+                self.hooks.eval_extern_call(*addr, state);
+                Ok(0)
+            }
+            CallTarget::Sym(name) => {
+                let Some(sub_k) = subs.and_then(|m| m.get(name.as_str()).copied()) else {
+                    return Err(InterpError::StepLimitExceeded);
+                };
+                self.exec_kernel(sub_k, state, subs, depth + 1)
+            }
+        }
+    }
+
+    fn exec_kernel(
+        &self,
+        kernel: &Kernel,
+        state: &mut MachineState,
+        subs: Option<&BTreeMap<&str, &Kernel>>,
+        depth: usize,
+    ) -> Result<usize, InterpError> {
         let mut vals = vec![DspWord::ZERO; kernel.num_values as usize];
         let mut current = kernel.entry;
         let mut blocks_run = 0usize;
         let mut insts_run = 0usize;
 
-        loop {
+        'blk_loop: loop {
             if blocks_run >= self.max_blocks_per_sample {
                 return Err(InterpError::StepLimitExceeded);
             }
@@ -190,8 +258,36 @@ impl<H: HardwareHooks> Interpreter<H> {
                         continue;
                     }
                 }
-                self.exec_inst(inst, kernel, state, &mut vals)?;
-                insts_run += 1;
+                match &inst.op {
+                    Op::Ret => {
+                        insts_run += 1;
+                        break 'blk_loop;
+                    }
+                    Op::Call { target } => {
+                        insts_run += 1;
+                        insts_run += self.exec_call_target(target, state, subs, depth)?;
+                        continue;
+                    }
+                    Op::CallIfElse { cond, on_true, on_false } => {
+                        insts_run += 1;
+                        let chosen = if self.eval_pred(*cond, &state.flags) {
+                            on_true
+                        } else {
+                            on_false
+                        };
+                        insts_run += self.exec_call_target(chosen, state, subs, depth)?;
+                        continue;
+                    }
+                    Op::TailCall { target } => {
+                        insts_run += 1;
+                        insts_run += self.exec_call_target(target, state, subs, depth)?;
+                        break 'blk_loop;
+                    }
+                    _ => {
+                        self.exec_inst(inst, kernel, state, &mut vals)?;
+                        insts_run += 1;
+                    }
+                }
             }
 
             let next = match &blk.term {
@@ -214,17 +310,6 @@ impl<H: HardwareHooks> Interpreter<H> {
             }
             current = next.block;
         }
-
-        // End-of-sample hardware ring shifts (e.g. Bank 0: [0088] <- [0087] <- [0086]).
-        for ring in &kernel.ring_shifts {
-            for pair in ring.addrs.windows(2).rev() {
-                let src = MemAddr { bank: ring.bank, offset: pair[0] };
-                let dst = MemAddr { bank: ring.bank, offset: pair[1] };
-                let v = state.read_mem(src);
-                state.write_mem(dst, v);
-            }
-        }
-        state.ring_pos = state.ring_pos.wrapping_add(1);
 
         Ok(insts_run)
     }
@@ -589,7 +674,7 @@ impl<H: HardwareHooks> Interpreter<H> {
                 set1!(self.eval_operand(chosen, kernel, state, vals)?);
             }
 
-            Op::Nop => {}
+            Op::Nop | Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret => {}
             Op::Opaque { tag, raw_words, inputs, num_outputs } => {
                 let mut eval_in = Vec::with_capacity(inputs.len());
                 for op in inputs {

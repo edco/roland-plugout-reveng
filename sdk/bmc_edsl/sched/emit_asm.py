@@ -39,14 +39,17 @@ def fmt_hreg_imm(raw_u32: int, width_bits: int, at_byte: int, table: Any) -> str
     return f"#{val!r}@{at_byte}:{width_bits}"
 
 
+DELAY_SLOT_MNEMS = frozenset(("jmp", "call", "call_if_else", "jmp_abs", "ret"))
+
+
 def pack_bundle_slots(
     bundle: dict[str, Any],
     inst_meta: dict[int, dict[str, Any]],
     table: Any,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], bool]:
     """
     Assign non-overlapping slot indices and byte offsets for one scheduled bundle.
-    Returns `(dspasm_text_for_bundle, poke_sites_relative_to_bundle_start)`.
+    Returns `(dspasm_text_for_bundle, poke_sites, call_sites, needs_delay_nop)`.
     """
     cls_id = int(bundle["class_hex"], 16)
     cls_def = table.classes.get(cls_id) or dsp_isa.synthesized_class_def(cls_id)
@@ -54,7 +57,44 @@ def pack_bundle_slots(
 
     ops = list(bundle["ops"])
     if not ops:
-        return "__NOP_0001__", []
+        return "__NOP_0001__", [], [], False
+
+    needs_delay_nop = any(o["mnemonic"] in DELAY_SLOT_MNEMS for o in ops)
+    call_sites: list[dict[str, Any]] = []
+
+    # Fast path for fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
+    if len(ops) == 1 and ops[0]["mnemonic"] == "call_if_else":
+        meta = inst_meta[ops[0]["inst_id"]]
+        t_true = meta["call_target"]
+        t_false = meta["call_false_target"]
+        cc = meta["call_cond_cc"]
+        neg = bool(meta.get("cond_negate", False))
+        # Live DSP5 proof (2026-12-21): bit 0 skips unit 1 (`00a0` = on_false),
+        # bit 1 skips unit 2 (`00a2` = on_true).
+        st_idx, sf_idx = (2, 1) if neg else (1, 2)
+        if t_false["kind"] == "sym":
+            addr_f = 0
+            call_sites.append({
+                "target": t_false["name"],
+                "kind": "call",
+                "rel_word_offset": 1 + prefix_len + 0,
+            })
+        else:
+            addr_f = int(t_false["addr"]) & 0xFFFF
+        if t_true["kind"] == "sym":
+            addr_t = 0
+            call_sites.append({
+                "target": t_true["name"],
+                "kind": "call",
+                "rel_word_offset": 1 + prefix_len + 1,
+            })
+        else:
+            addr_t = int(t_true["addr"]) & 0xFFFF
+        line = (
+            f".class {bundle['class_hex']}\n"
+            f"call 0x{addr_f:04x}@0 | call 0x{addr_t:04x}@1 | cond {cc}, {st_idx}, {sf_idx}"
+        )
+        return line, [], call_sites, True
 
     n_mac = sum(1 for o in ops if o["unit"] == "M")
 
@@ -62,7 +102,7 @@ def pack_bundle_slots(
     unit_rank = {"M": 0, "A": 1, "B": 2, "C": 3, "T": 4}
     ops.sort(key=lambda o: (unit_rank.get(o["unit"], 9), o["inst_id"]))
 
-    # Slot allocation: [0..n_mac-1] = N words, then R refs (only when variant uses_slot), then jmp slot.
+    # Slot allocation: [0..n_mac-1] = N words, then R refs (only when variant uses_slot), then jmp/call slots.
     next_slot = n_mac
     ref_slots: dict[int, int] = {}
     jmp_slots: dict[int, int] = {}
@@ -76,8 +116,16 @@ def pack_bundle_slots(
         if meta.get("ref_addr") is not None and v_uses_slot:
             ref_slots[o["inst_id"]] = next_slot
             next_slot += 1
-        elif mn == "jmp":
+        elif mn in ("jmp", "call", "jmp_abs"):
             jmp_slots[o["inst_id"]] = next_slot
+            if mn in ("call", "jmp_abs"):
+                ct = meta.get("call_target")
+                if ct and ct["kind"] == "sym":
+                    call_sites.append({
+                        "target": ct["name"],
+                        "kind": mn,
+                        "rel_word_offset": 1 + prefix_len + next_slot,
+                    })
             next_slot += 1
 
     # Resolve effective immediate field names per op (if CP-SAT commuted p1/p2 on a MAC
@@ -213,7 +261,7 @@ def pack_bundle_slots(
 
     unit_strs = compute_strs + explicit_c_strs + cond_strs + xfer_strs
     line = f".class {bundle['class_hex']}\n" + " | ".join(unit_strs)
-    return line, poke_sites
+    return line, poke_sites, call_sites, needs_delay_nop
 
 
 def format_unit_tokens(
@@ -229,6 +277,12 @@ def format_unit_tokens(
     iid = op["inst_id"]
     if mnem == "jmp":
         return f"jmp __JMP_BLK_{meta['jump_target_block']}__@{jmp_slot}"
+    if mnem == "ret":
+        return "ret"
+    if mnem in ("call", "jmp_abs"):
+        ct = meta["call_target"]
+        addr = int(ct["addr"]) & 0xFFFF if ct["kind"] == "abs" else 0
+        return f"{mnem} 0x{addr:04x}@{jmp_slot}"
 
     variant = table.variants_by_mnemonic[mnem][0]
     shown = variant.shows if variant.shows is not None else variant.form.operand_names
@@ -365,8 +419,9 @@ def format_unit_tokens(
         elif meta["family"] == "transfer" and fname == "N" and meta.get("ref_addr") is not None:
             tokens.append(str((meta["ref_addr"] >> 4) & 0xF))
         elif mnem == "setflags" and fname == "Y":
-            # 0-based unit slot of the co-scheduled producer/cmp in this bundle (rank-0 op 0).
-            tokens.append("0")
+            # 1-based unit slot of the co-scheduled producer/cmp in this bundle (live-verified
+            # DSP5 2026-12-21: `99b0` reads zero/nothing; `99b1` latches unit 1's flags).
+            tokens.append("1")
         elif (unused_x or mnem == "cmp") and fname == "X":
             tokens.append("r0")
         else:
@@ -388,7 +443,7 @@ def emit_kernel(
     assembler = dsp_asm.Assembler(table=table, allow_inferred=False, multiset=True, synthesize=True)
 
     # Pass 1: format all bundles and measure exact word lengths via `asm.py` (with dummy jmp .+0).
-    block_lines: list[list[tuple[str, int, list[dict[str, Any]], int]]] = []
+    block_lines: list[list[tuple[str, int, list[dict[str, Any]], list[dict[str, Any]], int, bool]]] = []
     block_start_word: dict[int, int] = {}
     cur_word = prg_base_word
 
@@ -396,17 +451,17 @@ def emit_kernel(
         block_start_word[b_idx] = cur_word
         entries = []
         for bundle in blk["bundles"]:
-            text, pokes = pack_bundle_slots(bundle, inst_meta, table)
+            text, pokes, calls, delay_nop = pack_bundle_slots(bundle, inst_meta, table)
             if text == "__NOP_0001__":
-                entries.append((text, cur_word, pokes, 1))
+                entries.append((text, cur_word, pokes, calls, 1, False))
                 cur_word += 1
                 continue
             probe_text = re.sub(r"__JMP_BLK_\d+__", ".+0", text) if "__JMP_BLK_" in text else text
             res = assembler.assemble(probe_text)
             if not res.ok:
                 raise RuntimeError(f"asm.py rejected bundle:\n{probe_text}\nerrors: {res.errors}")
-            wlen = len(res.words)
-            entries.append((text, cur_word, pokes, wlen))
+            wlen = len(res.words) + (1 if delay_nop else 0)
+            entries.append((text, cur_word, pokes, calls, wlen, delay_nop))
             cur_word += wlen
         block_lines.append(entries)
 
@@ -414,14 +469,15 @@ def emit_kernel(
     final_lines: list[str] = []
     final_words: list[int] = []
     relocations: list[dict[str, Any]] = []
+    call_relocations: list[dict[str, Any]] = []
 
     for entries in block_lines:
-        for text, start_w, pokes, wlen in entries:
+        for text, start_w, pokes, calls, wlen, delay_nop in entries:
             if text == "__NOP_0001__":
                 final_lines.append("; 1-word stall NOP (0x0001)")
                 final_words.append(0x0001)
                 continue
-            end_w = start_w + wlen
+            end_w = start_w + (wlen - 1 if delay_nop else wlen)
 
             def _repl(m: re.Match[str]) -> str:
                 target_b = int(m.group(1))
@@ -434,6 +490,9 @@ def emit_kernel(
                 raise RuntimeError(f"final assembly failed:\n{patched}\nerrors: {res.errors}")
             final_lines.append(patched)
             final_words.extend(res.words)
+            if delay_nop:
+                final_lines.append("; 1-bundle delay slot NOP (0x0001)")
+                final_words.append(0x0001)
             for p in pokes:
                 relocations.append(
                     {
@@ -444,6 +503,14 @@ def emit_kernel(
                         "width_bits": p["width_bits"],
                     }
                 )
+            for c in calls:
+                call_relocations.append(
+                    {
+                        "target": c["target"],
+                        "kind": c["kind"],
+                        "prg_word_offset": start_w + c["rel_word_offset"],
+                    }
+                )
 
     source = "\n".join(final_lines) + "\n"
     return {
@@ -451,6 +518,7 @@ def emit_kernel(
         "words": final_words,
         "word_count": len(final_words),
         "poked_relocations": relocations,
+        "call_relocations": call_relocations,
     }
 
 
