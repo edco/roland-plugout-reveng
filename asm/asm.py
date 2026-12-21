@@ -198,16 +198,20 @@ def parse_operand(kind, text):
         return codec.Arg("reg", parse_register(t), t)
     if kind == "ref":
         slot = None
-        m = re.fullmatch(r"\[(?P<v>[^\]]+)\]@(?P<s>\d+)", t)
-        if m:
-            t, slot = "[%s]" % m.group("v"), int(m.group("s"))
+        is_byte = False
+        m_b = re.fullmatch(r"\[(?P<v>[^\]]+)\]@b(?P<b>\d+)", t)
+        if m_b:
+            t, slot, is_byte = "[%s]" % m_b.group("v"), int(m_b.group("b")), True
+        else:
+            m = re.fullmatch(r"\[(?P<v>[^\]]+)\]@(?P<s>\d+)", t)
+            if m:
+                t, slot = "[%s]" % m.group("v"), int(m.group("s"))
         if not (t.startswith("[") and t.endswith("]")):
             raise codec.CodecError("%r is not a reference ([0x0200])" % t)
         inner = t[1:-1].strip()
         # references are written in hex by the disassembler ([0400] = 0x0400)
-        if re.fullmatch(r"[0-9a-fA-F]{1,4}", inner):
-            return codec.Arg("ref", int(inner, 16), t, at_byte=slot)
-        return codec.Arg("ref", parse_number(inner), t, at_byte=slot)
+        val = int(inner, 16) if re.fullmatch(r"[0-9a-fA-F]{1,4}", inner) else parse_number(inner)
+        return codec.Arg("ref_byte" if is_byte else "ref", val, t, at_byte=slot)
     if kind == "cond":
         neg = t.startswith("!")
         if neg:
@@ -288,7 +292,7 @@ class Unit:
         return None if arg is None else arg.at_byte
 
     def slot_refs(self):
-        """the reference words this unit addresses: [(value, slot or None)]
+        """the word-aligned reference words this unit addresses: [(value, slot or None)]
 
         `slot` is the `@k` the source names (the slot the reference occupies),
         None when the layout pass may choose (§4.3)."""
@@ -299,9 +303,23 @@ class Unit:
             if self.form.kinds.get(name) != "ref":
                 continue
             i = self.form.operand_names.index(name)
-            if i < len(self.args) and self.args[i] is not None:
+            if i < len(self.args) and self.args[i] is not None and self.args[i].kind != "ref_byte":
                 arg = self.args[i]
                 out.append((int(arg.value), arg.at_byte))
+        return out
+
+    def byte_refs(self):
+        """unaligned byte-offset references (`[e021]@b1`): [(value, byte_offset)]"""
+        if not self.variant.uses_slot:
+            return []
+        out = []
+        for name in self.form.operand_names:
+            if self.form.kinds.get(name) != "ref":
+                continue
+            i = self.form.operand_names.index(name)
+            if i < len(self.args) and self.args[i] is not None and self.args[i].kind == "ref_byte":
+                arg = self.args[i]
+                out.append((int(arg.value), int(arg.at_byte)))
         return out
 
 
@@ -841,6 +859,36 @@ class Assembler:
 
         # ---- the immediate bits (spec 4.4) -----------------------------
         bitmap = {}
+        # unaligned byte-offset references (`[e021]@b1`, live-verified DSP5 2026-12-21):
+        # write raw byte offset into Y and lay the 16 ref bits over the slot byte stream.
+        for u in ordered:
+            for value, byte_off in u.byte_refs():
+                if not 0 <= byte_off <= 15:
+                    raise AsmError(lineno, "%s: byte offset %d out of 0..15"
+                                   % (u.variant.mnemonic, byte_off))
+                if byte_off + 2 > size * 2:
+                    raise slots_mod.SlotError(
+                        "byte-offset reference @b%d runs past the slot array (%d bytes)"
+                        % (byte_off, size * 2)
+                    )
+                self._write_raw_slot(body, u, spots, byte_off, "slot")
+                for bi in range(16):
+                    j = byte_off * 8 + bi
+                    want = bool((value >> (15 - bi)) & 1)
+                    occ = arr.slots[j // 16]
+                    if occ is not None:
+                        have = (occ.value >> (15 - j % 16)) & 1
+                        if bool(have) != want:
+                            raise AsmError(
+                                lineno,
+                                "%s: reference bit %d disagrees with slot %d (%s)"
+                                % (u.variant.mnemonic, j, j // 16, occ.kind),
+                            )
+                        continue
+                    if bitmap.get(j, want) != want:
+                        raise AsmError(lineno, "%s: byte reference disagrees at bit %d"
+                                       % (u.variant.mnemonic, j))
+                    bitmap[j] = want
         refs = {i for i, occ in enumerate(arr.slots)
                 if occ is not None and occ.kind == slots_mod.Occupant.REF}
         cursor = 0
@@ -973,6 +1021,15 @@ class Assembler:
                 spec = u.form.field_spec(fname)
                 shift = spec.get("slot_shift", 1)
                 body[pos] = isa.put_bits(body[pos], spec, k << shift)
+                return
+
+    def _write_raw_slot(self, body, u, spots, raw_val, field_kind):
+        """write raw byte offset `raw_val` (0..15) directly into the slot field (no shift)"""
+        pos = spots[id(u)][0]
+        for fname, src in u.variant.fields.items():
+            if isinstance(src, dict) and src.get(field_kind):
+                spec = u.form.field_spec(fname)
+                body[pos] = isa.put_bits(body[pos], spec, raw_val)
                 return
 
     def _free_spots(self, ordered, spots):

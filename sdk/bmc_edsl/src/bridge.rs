@@ -127,7 +127,7 @@ pub enum InputBind {
     FieldOffset { name: String, offset: u8 },
     /// Read-modify-write read of the destination register `D` (e.g. `add3`, `mad`, `add`, `f6`).
     DestRead { field: String },
-    /// Implicit fixed register (e.g. `r7` for `movr7`).
+    /// Implicit fixed register (reserved for ops with a fixed hardware source register).
     ImplicitReg { reg: u8 },
     /// Direct memory reference `[ref]` from transfer slot.
     RefSlot,

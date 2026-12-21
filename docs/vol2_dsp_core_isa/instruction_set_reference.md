@@ -206,7 +206,7 @@ true, op 2 if false) or whether a **jump** (§5.4b) is taken: if/else, switch, a
 
 ## 9. Transfers and memory
 
-* Load: `rR ← mem[slot]`; store: `mem[slot] ← r(R−8)` with mode `fe` **[exact]**.
+* Load: `rR ← mem[ref]`; store: `mem[ref] ← r(R−8)` with mode `fe` **[exact]**. The 4-bit `Y` field (`0..15`) is a **byte offset** into the instruction's slot/immediate byte stream (live-verified 4/4 on DSP5 2026-12-21): even `Y = 2k` addresses word-aligned slot `k` (bytes `2k..2k+1`), and odd `Y = 2k+1` addresses an unaligned 16-bit reference straddling bytes `2k+1..2k+2` (written `[addr]@bY`, e.g. `seg 3 @0a69` `6fe1` with `06e0 2100` → `ld r6, [e021]@b1` = `1.0`, and `seg 3 @14ca` `6fe1` with `2400 3c00` → `ld r6, [003c]@b1`). This refutes and replaces the earlier `movr7` hypothesis (DSP4/DSP5 live re-probe confirmed `0c02 6fe1` does not copy `r7`).
 * Up to 6 transfers per instruction (classes 0x060…0x722) **[exact]**.
 * **Read ports per bank [measured 2026-10-17]**: bank 0 serves **2 loads** per instruction (with 3 or more only
   the last one is done); bank 5 serves **1** (with 2 or more none is done); bank-0 stores are not limited by this

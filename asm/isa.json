@@ -9891,52 +9891,12 @@
       ],
       "variants": [
         {
-          "mnemonic": "movr7",
-          "status": "measured",
-          "when": {
-            "mode": 254,
-            "R": {
-              "lt": 8
-            },
-            "Y": 1
-          },
-          "fields": {
-            "R": "R",
-            "mode": 254,
-            "Y": 1
-          },
-          "uses_slot": false,
-          "shows": [
-            "R"
-          ],
-          "result": "rR <- r7 (transfer-unit register copy from r7; no slot word consumed)",
-          "evidence": [
-            {
-              "kind": "measured-on-hardware",
-              "tag": "P8-S3 2026-12-15",
-              "note": "Silicon-verified live on DSP4: mov r7, r4 (5.25); 0c02 6fe1; 0c02 2fe1 -> r2=5.25, r6=5.25 exact (and distinct from [0007]=13.5). Covers all 4 0x6fe1 lines in seg0003."
-            }
-          ]
-        },
-        {
           "mnemonic": "ld",
           "status": "exact",
           "when": {
             "mode": 254,
             "R": {
               "lt": 8
-            },
-            "Y": {
-              "in": [
-                0,
-                2,
-                4,
-                6,
-                8,
-                10,
-                12,
-                14
-              ]
             }
           },
           "fields": {
@@ -9947,7 +9907,7 @@
             }
           },
           "uses_slot": true,
-          "result": "rR <- mem[ref]",
+          "result": "rR <- mem[ref] (Y = byte offset 0..15 into slot stream: even Y = aligned slot Y>>1, odd Y = unaligned 16-bit ref at bytes Y..Y+1; live-verified 4/4 on DSP5 2026-12-21, refuting earlier movr7 hypothesis)",
           "evidence": [
             {
               "kind": "documented",

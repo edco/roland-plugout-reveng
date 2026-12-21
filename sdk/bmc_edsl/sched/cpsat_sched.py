@@ -13,7 +13,7 @@ Three-tier scheduling pipeline:
 Hardware / ISA invariants enforced:
   - Loads certified non-quarantined VLIW classes (`quarantine="off"`) from `isa.json`
   - Parallel read-before-write on r0..r7 via half-open NoOverlap intervals
-  - RMW, fixed-reg (`movr7` / `divseed` even-X), adjacent-reg (`newton`/SFU)
+  - RMW, fixed-reg (`divseed` even-X / register-ABI calls), adjacent-reg (`newton`/SFU)
   - Same-cycle `SetFlags` co-scheduling (`exact_delta == 0`)
   - Exact `cond` `C`-unit count: `max(#true_ops, #false_ops)` per `cc` per cycle
   - Exact slot-array byte reachability including `2 * (n_mac + n_jmp + n_ref)`

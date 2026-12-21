@@ -195,6 +195,23 @@ class RoundTripCases(unittest.TestCase):
         self.assertNotIn("call", text)
         self.assertIn("cond", text)
 
+    def test_unaligned_byte_offset_transfer_roundtrip(self):
+        # Live-verified DSP5 (2026-12-21): odd Y on mode=0xfe transfer is an unaligned
+        # 16-bit memory reference at bytes Y..Y+1 (refuting earlier movr7 hypothesis).
+        text, report = round_trips(self, [0x0C04, 0x1FE1, 0x0020, 0x1500])
+        self.assertIn("ld r1, [2015]@b1", text)
+        self.assertEqual(report["raw"], 0)
+        text, report = round_trips(self, [0x0C04, 0x9FE1, 0x0020, 0x0200])
+        self.assertIn("st r1, [2002]@b1", text)
+        self.assertEqual(report["raw"], 0)
+        # Stock seg 3 @0a69 & @14ca (`6fe1` = ld r6, [e021]@b1 and [003c]@b1)
+        text, report = round_trips(self, [0x3D06, 0xDE10, 0x6FE1, 0x890A, 0x06E0, 0x2100])
+        self.assertIn("ld r6, [e021]@b1", text)
+        self.assertEqual(report["raw"], 0)
+        text, report = round_trips(self, [0x1D05, 0xDD10, 0x6FE1, 0x2400, 0x3C00])
+        self.assertIn("ld r6, [003c]@b1", text)
+        self.assertEqual(report["raw"], 0)
+
     def test_pow2_and_bank0_bank1_indexed_roundtrip(self):
         for op, mn in ((0x0F10, "pow2_lo"), (0x0F20, "pow2"),
                        (0x0200, "ldidx_h4"), (0x8200, "stidx_h4"),

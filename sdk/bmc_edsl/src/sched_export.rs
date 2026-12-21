@@ -932,7 +932,7 @@ fn enumerate_candidates(
             adj_regs: Vec::new(),
         }]),
 
-        // `Select`: predicated `mov` / `f4` / `movr7` / `pow2` overwriting `on_false` in place.
+        // `Select`: predicated `mov` / `f4` / `pow2` overwriting `on_false` in place.
         Op::Select { on_true, on_false, .. } => {
             let Operand::Val(base_v) = *on_false else {
                 return Err(ExportError::NoLegalCandidates {

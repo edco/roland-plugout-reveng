@@ -132,8 +132,8 @@ SLOT_MODES = frozenset((0xFE, 0xFF, 0x3E, 0x0E, 0x10, 0x12))
 
 
 def uses_slot(table, word):
-    """§4.3: a plain access addresses a reference word; the other mode bytes
-    (and mode 0xfe Y=1 movr7) do not — decided by the variant's uses_slot flag."""
+    """§4.3: a plain access addresses a reference in the slot byte stream; the
+    other mode bytes do not — decided by the variant's uses_slot flag."""
     form = forms_for(table, "T")[0]
     v, _ = codec.decode(form, [word])
     if v is not None:
@@ -200,11 +200,19 @@ def disassemble_insn(table, ins, synthesize=False):
                 w = body[i]
                 if not uses_slot(table, w):
                     continue
-                k = (w & 0xF) >> 1
-                if k >= len(array):
-                    return raw(ins, "transfer %04x addresses slot %d, the array has %d"
-                               % (w, k, len(array)))
-                slot.claim_reference(k, array[k], "T%04x" % w)
+                y = w & 0xF
+                if y & 1:
+                    # Live-verified DSP5 (2026-12-21): odd Y addresses an unaligned
+                    # 16-bit ref at bytes Y..Y+1 (straddling slots y>>1 and (y>>1)+1).
+                    if y + 2 > len(array) * 2:
+                        return raw(ins, "transfer %04x addresses bytes %d..%d, the array has %d bytes"
+                                   % (w, y, y + 1, len(array) * 2))
+                else:
+                    k = y >> 1
+                    if k >= len(array):
+                        return raw(ins, "transfer %04x addresses slot %d, the array has %d"
+                                   % (w, k, len(array)))
+                    slot.claim_reference(k, array[k], "T%04x" % w)
             elif ch == "C" and jump_slot_of(table, body[i]) is not None:
                 k = jump_slot_of(table, body[i])
                 if k >= len(array):
@@ -523,7 +531,13 @@ def transfer_text(table, w, array):
         return None
     r = (w >> 12) & 0xF
     if v.uses_slot:
-        k = (w & 0xF) >> 1
+        y = w & 0xF
+        k = y >> 1
+        if y & 1:
+            if k + 1 >= len(array):
+                return None
+            ref = ((array[k] & 0xFF) << 8) | ((array[k + 1] >> 8) & 0xFF)
+            return "%s r%d, [%04x]@b%d" % (v.mnemonic, r & 7, ref, y), v.status
         if k >= len(array):
             return None
         # `@k` names the slot itself: two transfers may share a slot, and a

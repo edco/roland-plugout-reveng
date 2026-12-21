@@ -314,7 +314,7 @@ pub struct EffectSet {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Op {
     // --- Unit A arithmetic ---
-    /// `mov`, `f4`, `movr7`, `pow2`, `pow2_lo`: `d <- src`
+    /// `mov`, `f4`, `pow2`, `pow2_lo`: `d <- src`
     Mov(Operand),
     /// `addxy`, `add`, `sub`: `d <- a + b` (use `Operand::NegVal` for subtraction)
     Add(Operand, Operand),
