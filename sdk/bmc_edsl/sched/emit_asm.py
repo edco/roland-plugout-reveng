@@ -313,8 +313,19 @@ def format_unit_tokens(
                 tokens.append(fmt_hreg_imm(im["raw"], im["bits"], at_b, table))
             else:
                 tokens.append(fmt_raw_imm(im["raw"], im["bits"], at_b))
+        elif mnem == "f5" and fname == "Y":
+            # Live-verified DSP2: `f5 rD, -r1` (0xaf59) reads `h5`.
+            tokens.append("-r1")
+        elif mnem == "f6" and fname == "Y":
+            # Live-verified DSP2: `f6 rD, -r7` (0xdf6f) adds `h7`.
+            tokens.append("-r7")
         elif fname in nums:
             tokens.append(str(nums[fname]))
+        elif mnem.startswith(("ldreg_b", "streg_b")) and fname == "Y":
+            # `isa.json` encodes the indirect address register as a bare number `0..7`, not `rN`.
+            r = in_regs[in_cursor]
+            in_cursor += 1
+            tokens.append(str(r))
         elif meta["family"] == "transfer" and fname == "Y" and meta.get("ref_addr") is not None:
             tokens.append(str(meta["ref_addr"] & 0xF))
         elif meta["family"] == "transfer" and fname == "N" and meta.get("ref_addr") is not None:

@@ -310,6 +310,19 @@ def _find_class_for_bundle(
     return None
 
 
+def _bank_port_cap(bank: int, is_write: bool) -> int:
+    """Silicon-verified per-cycle port cap per bank/direction.
+    - Bank 4 (MXM, 8000..9FFF): <= 1 read and <= 1 write/cycle (live-verified DSP2; 1R+1W allowed)
+    - Bank 5 (DPC, A000..BFFF): <= 1 read/cycle (live-verified DSP4/5)
+    - Other banks (0/1/2/3/6): <= 2 reads and <= 2 writes/cycle
+    """
+    if bank == 4:
+        return 1
+    if bank == 5 and not is_write:
+        return 1
+    return 2
+
+
 def list_schedule_block(
     prob: BlockProblem,
     classes: list[CertifiedClass],
@@ -491,7 +504,7 @@ def list_schedule_block(
 
             total_mul = sum(prob.insts[m].mul_units for m in trial_ops)
             port_ok = all(
-                cnt <= (1 if bank == 5 and not is_wr else 2)
+                cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
             if total_mul > 2 or not port_ok:
@@ -693,7 +706,7 @@ def _inorder_schedule_block(
 
                 total_mul = sum(prob.insts[m].mul_units for m in trial_ops)
                 port_ok = all(
-                    cnt <= (1 if bank == 5 and not is_wr else 2)
+                    cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
                 if total_mul > 2 or not port_ok:
@@ -1046,15 +1059,15 @@ def schedule_block_cpsat(
     all_ccs = sorted(set(insts_by_cc_true) | set(insts_by_cc_false))
 
     # Hardware per-bank transfer port law:
-    # Banks 0/1/3/6 support <= 2 reads and <= 2 writes per cycle; Bank 5 (DPC) supports <= 1 read.
+    # Bank 4 (MXM) <= 1R and <= 1W/cycle (DSP2-verified); Bank 5 (DPC) <= 1R/cycle; others <= 2.
     insts_by_bank_rw: dict[tuple[int, bool], list[int]] = defaultdict(list)
     for i, inst in enumerate(prob.insts):
         if inst.mem_bank is not None:
             insts_by_bank_rw[(inst.mem_bank, inst.mem_is_write)].append(i)
     active_bank_rws = [
-        (key, 1 if key == (5, False) else 2, idxs)
+        (key, _bank_port_cap(key[0], key[1]), idxs)
         for key, idxs in insts_by_bank_rw.items()
-        if len(idxs) > (1 if key == (5, False) else 2)
+        if len(idxs) > _bank_port_cap(key[0], key[1])
     ]
 
     # Silicon-verified 2-multiplier hardware budget: 2-product MACs (`mac_p1w*`/`mac_p1p2*`,

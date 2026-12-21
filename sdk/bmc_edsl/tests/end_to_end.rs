@@ -394,3 +394,39 @@ fn e2e_dpc_ldb5d_table_load_roundtrip() {
         "expected compact 1-word ldb5d for 0xa000..0xa0ff, got:\n{asm_text}"
     );
 }
+
+#[path = "../examples/k2_dsp2.rs"]
+mod k2_dsp2;
+
+#[test]
+fn e2e_k2_dsp2_mix_tail_and_full_pipeline() {
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+
+    // 1. Standalone stereo bus mix tail (`stock:2` lines 180..187).
+    let tail = k2_dsp2::build_k2_mix_tail();
+    let tail_exp = export_kernel_bundle(
+        &tail,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export k2_mix_tail");
+    let tail_emit = run_py_pipeline("k2_mix_tail", &tail_exp, &isa_path, "auto");
+    println!("k2_mix_tail emitted {} halfwords", tail_emit["word_count"]);
+
+    // 2. Full dual-biquad + indexed state-zero + mix tail kernel.
+    let full = k2_dsp2::build_k2_dsp2();
+    let full_exp = export_kernel_bundle(
+        &full,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export k2_dsp2");
+    let full_emit = run_py_pipeline("k2_dsp2", &full_exp, &isa_path, "auto");
+    println!("k2_dsp2 emitted {} halfwords", full_emit["word_count"]);
+}

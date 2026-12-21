@@ -471,6 +471,44 @@ impl KernelBuilder {
 
     // --- Hardware peripherals & escape hatches ---
 
+    pub fn set_hreg(&mut self, hreg: HReg, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::SetHReg(hreg, s)));
+    }
+
+    pub fn load_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset)))
+    }
+
+    pub fn store_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s)));
+    }
+
+    pub fn store_indexed_if(&mut self, cond: Cond, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s)));
+    }
+
+    pub fn load_reg_indirect(&mut self, bank: MemBank, addr: Sig) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::LoadRegIndirect(bank, addr)))
+    }
+
+    pub fn store_reg_indirect(&mut self, bank: MemBank, addr: Sig, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreRegIndirect(bank, addr, s)));
+    }
+
+    /// Hardware `f5` read (live-verified DSP2: `f5 rD, -r1` returns `h5`).
+    pub fn read_f5(&mut self, y: u8) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::ReadF5(y)))
+    }
+
+    /// Hardware `f6` add-hidden-reg (live-verified DSP2: `f6 rD, -r7` computes `rD + h7`).
+    pub fn add_h_mod512(&mut self, val: Sig, hreg: HReg) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::AddHMod512(val, hreg)))
+    }
+
     pub fn delay_tap1(&mut self, hreg: HReg, addr: Sig) -> Sig {
         with_ctx(|c| {
             c.stmt_void(None, StmtOp::SetHReg(hreg, Sig::ZERO));
@@ -622,8 +660,12 @@ enum Expr {
 enum StmtOp {
     LoadDirect(MemRef),
     StoreDirect(MemRef, Sig),
-    #[allow(dead_code)]
     LoadIndexed(MemBank, HReg, u8),
+    StoreIndexed(MemBank, HReg, u8, Sig),
+    LoadRegIndirect(MemBank, Sig),
+    StoreRegIndirect(MemBank, Sig, Sig),
+    ReadF5(u8),
+    AddHMod512(Sig, HReg),
     SetHReg(HReg, Sig),
     TapRequest(Sig, HReg, TapWidth),
     Dsp6EnvWrite(u8, u8, Sig),
@@ -874,13 +916,16 @@ impl Lowerer {
             let b = BlockId(bi as u32);
             for st in &blk.stmts {
                 match &st.op {
-                    StmtOp::StoreDirect(_, x) | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
+                    StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x)
+                    | StmtOp::LoadRegIndirect(_, x) | StmtOp::AddHMod512(x, _)
+                    | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
                     | StmtOp::Dsp6EnvWrite(_, _, x) | StmtOp::Frexp(x) | StmtOp::RecipSeed(x)
                     | StmtOp::SqrtSplit(x) | StmtOp::ExpSplit(x) | StmtOp::Log2Split(x) => mark(b, *x),
+                    StmtOp::StoreRegIndirect(_, a, x) => { mark(b, *a); mark(b, *x); }
                     StmtOp::Cmp(x, y) | StmtOp::DivSeed(x, y) => { mark(b, *x); mark(b, *y); }
                     StmtOp::Newton(d, d1, y) => { mark(b, *d); mark(b, *d1); mark(b, *y); }
                     StmtOp::Opaque(_, _, xs) => for &x in xs { mark(b, x); },
-                    StmtOp::LoadDirect(_) | StmtOp::LoadIndexed(..) | StmtOp::SetFlags(_) => {}
+                    StmtOp::LoadDirect(_) | StmtOp::LoadIndexed(..) | StmtOp::ReadF5(_) | StmtOp::SetFlags(_) => {}
                 }
             }
             if let EdslTerm::Jump(_, args) = &blk.term {
@@ -906,6 +951,11 @@ impl Lowerer {
             StmtOp::LoadDirect(r) => Op::LoadDirect(*r),
             StmtOp::StoreDirect(r, v) => { let (r, v) = (*r, *v); Op::StoreDirect { addr: r, val: self.lower_operand(v) } }
             StmtOp::LoadIndexed(bk, h, o) => Op::LoadIndexed { bank: *bk, hreg: *h, offset: *o },
+            StmtOp::StoreIndexed(bk, h, o, v) => { let (bk, h, o, v) = (*bk, *h, *o, *v); Op::StoreIndexed { bank: bk, hreg: h, offset: o, val: self.lower_operand(v) } }
+            StmtOp::LoadRegIndirect(bk, a) => { let (bk, a) = (*bk, *a); Op::LoadRegIndirect { bank: bk, addr: self.lower_val(a) } }
+            StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: self.lower_operand(v) } }
+            StmtOp::ReadF5(y) => Op::ReadF5 { y: *y },
+            StmtOp::AddHMod512(x, h) => { let (x, h) = (*x, *h); Op::AddHMod512 { d: self.lower_val(x), hreg: h } }
             StmtOp::SetHReg(h, v) => { let (h, v) = (*h, *v); Op::SetHReg { hreg: h, val: self.lower_operand(v) } }
             StmtOp::TapRequest(a, h, w) => { let (a, h, w) = (*a, *h, *w); Op::TapRequest { addr: self.lower_val(a), dest_hreg: h, width: w, aux: 0 } }
             StmtOp::Dsp6EnvWrite(ch, r, v) => { let (ch, r, v) = (*ch, *r, *v); Op::Dsp6EnvWrite { channel: ch, reg: r, val: self.lower_operand(v) } }
