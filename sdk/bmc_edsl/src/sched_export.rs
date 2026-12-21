@@ -538,11 +538,17 @@ fn export_single_block(
 
         let meta = build_inst_meta(inst, &candidates, poked_imms, in_neg, cond_negate, cfg);
         let (mem_bank, mem_is_write) = match &inst.op {
-            Op::LoadDirect { .. } | Op::LoadIndexed { .. } => {
+            Op::LoadDirect { .. } => {
                 (meta.ref_addr.map(|a| (a >> 13) as u8), false)
             }
-            Op::StoreDirect { .. } | Op::StoreIndexed { .. } => {
+            Op::StoreDirect { .. } => {
                 (meta.ref_addr.map(|a| (a >> 13) as u8), true)
+            }
+            Op::LoadIndexed { bank, .. } | Op::LoadRegIndirect { bank, .. } => {
+                (Some(*bank as u8), false)
+            }
+            Op::StoreIndexed { bank, .. } | Op::StoreRegIndirect { bank, .. } => {
+                (Some(*bank as u8), true)
             }
             _ => (None, false),
         };
