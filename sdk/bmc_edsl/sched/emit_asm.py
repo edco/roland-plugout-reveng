@@ -261,6 +261,16 @@ def format_unit_tokens(
             # dest_read(D) shadowed by an immediate: drop the D factor
             in_regs, in_neg = [in_regs[0]], [in_neg[0]]
 
+    # `ymsubd rD, rX, rY` (DSP5-verified 2026-12-21): `rD <- rY - rD * rX`.
+    # For `Op::Mad { a, b, c }` (`c - a * b`), `in_regs` is `[a, b, c]`; pick `X`
+    # as the non-`rD` product factor and `Y` as the addend `c`.
+    if mnem == "ymsubd" and out_regs and len(in_regs) == 3:
+        rd = out_regs[0]
+        if in_regs[0] == rd:
+            in_regs, in_neg = [in_regs[1], in_regs[2]], [in_neg[1], in_neg[2]]
+        else:
+            in_regs, in_neg = [in_regs[0], in_regs[2]], [in_neg[0], in_neg[2]]
+
     # `ph_clamp` hardware encoding requires `Y >= 8` (negated reg `-rY`: `clamp(-rY, -1, 1)`).
     if mnem == "ph_clamp" and in_neg:
         in_neg[0] = True
