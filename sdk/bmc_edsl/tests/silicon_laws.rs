@@ -631,3 +631,39 @@ fn bank2_indexed_post_inc_matches_dsp5_silicon() {
     check("stb2_8a", 6, false);
     check("stb2_8c", 4, true);
 }
+
+#[test]
+fn mac_legalize_natural_vs_strict_mode() {
+    use bmc_edsl::edsl::{build_kernel, KernelBuilder};
+    use bmc_edsl::sched_export::{export_kernel_bundle, ExportConfig, ExportError};
+    use std::collections::BTreeMap;
+
+    // Natural math `(a - a * c + b * c).round()` fuses into `Op::Mac { w, -p1, +p2 }`,
+    // which has no single hardware MAC encoding.
+    let kernel = build_kernel("mac_legalize_test", |k: &mut KernelBuilder| {
+        let a = k.slot(0x2149).get();
+        let b = k.slot(0x214b).get();
+        let c = k.slot(0xc186).get();
+        let y = (a - a * c + b * c).round();
+        k.slot(0x2139).set(y);
+    });
+
+    let (_, isa, bridge, validated) = load_isa_and_bridge();
+
+    // Default (`legalize_unmatched_mac = true`): auto-splits into two legal ops.
+    let cfg_nat = ExportConfig::default();
+    assert!(cfg_nat.legalize_unmatched_mac);
+    let exported = export_kernel_bundle(&kernel, &isa, &bridge, &validated, &cfg_nat, &BTreeMap::new())
+        .expect("natural math should legalize cleanly");
+    assert_eq!(exported.blocks.len(), 1);
+    assert!(exported.blocks[0].insts.len() >= 5);
+
+    // Strict stock-matching mode (`legalize_unmatched_mac = false`): fails with NoLegalCandidates.
+    let cfg_strict = ExportConfig {
+        legalize_unmatched_mac: false,
+        ..ExportConfig::default()
+    };
+    let err = export_kernel_bundle(&kernel, &isa, &bridge, &validated, &cfg_strict, &BTreeMap::new())
+        .expect_err("strict mode must reject unmatched fused Mac");
+    assert!(matches!(err, ExportError::NoLegalCandidates { .. }), "got {err:?}");
+}

@@ -94,7 +94,7 @@ Plain `f64` literals convert automatically via `IntoSig`. BMC RAW format represe
 
 | Function | Description | Constraints / Nuances |
 |---|---|---|
-| `sig.round()` | Quantization/fusion barrier forcing writeback rounding before downstream ops. | Prevents adjacent `+`/`*` from fusing into a wider Q63.64 MAC tree. |
+| `sig.round()` | Quantization/fusion barrier forcing writeback rounding before downstream ops. | Prevents adjacent `+`/`*` from fusing into a wider Q63.64 MAC tree. Use explicitly for strict 1:1 stock matching; when `ExportConfig::legalize_unmatched_mac` is `true` (default), unmatched fused `w - p1 + p2` MACs auto-split into two legal steps so natural math compiles cleanly. |
 | `mac(p1, neg_p1, w, p2)` | Explicit MAC expression computing `(±p1 + w + p2)`. | Escape hatch when automatic fusion doesn't pick the desired MAC shape. |
 | `mac_half(p1, neg_p1, w, p2)` | Explicit halved MAC expression computing `(±p1 + w + p2) * 0.5`. | Uses `D >= 8` `/2` product bus; currently requires `p2` (`op1 >= 4`) on hardware. |
 

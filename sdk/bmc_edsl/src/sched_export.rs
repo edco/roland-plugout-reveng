@@ -140,6 +140,11 @@ pub struct ExportConfig {
     /// Optional pre-allocated free scratch addresses (Bank 1 or non-ring Bank 0).
     /// When empty, unused Bank 1 offsets starting at `0x0100` are allocated automatically.
     pub scratch_pool: Vec<MemAddr>,
+    /// Automatically split unmatched fused `Op::Mac { w, -p1, +p2 }` nodes into legal
+    /// two-step sequences (`w - p1`, then `+ p2`) so natural math compiles out of the box.
+    /// Set `false` for strict 1:1 stock matching (fails with `NoLegalCandidates` if no
+    /// single hardware instruction matches, forcing explicit `.round()` boundaries).
+    pub legalize_unmatched_mac: bool,
 }
 
 impl Default for ExportConfig {
@@ -152,6 +157,7 @@ impl Default for ExportConfig {
             allow_spill: true,
             max_live_regs: 8,
             scratch_pool: Vec::new(),
+            legalize_unmatched_mac: true,
         }
     }
 }
@@ -209,6 +215,20 @@ pub fn export_kernel_bundle(
         let bid = work.blocks[bi].id;
         let live_in = live_in_map.get(&bid).cloned().unwrap_or_default();
         let live_out = live_out_map.get(&bid).cloned().unwrap_or_default();
+
+        // 1a. Legalize unmatched fused `Op::Mac { w, -p1, +p2 }` nodes into two legal ops
+        //     when `cfg.legalize_unmatched_mac` is enabled (default for natural math).
+        //     Strict stock-matching mode sets it to `false` to preserve explicit `.round()`.
+        if cfg.legalize_unmatched_mac {
+            legalize_unmatched_macs(
+                &mut work.blocks[bi],
+                &work.poked_imms,
+                &rules,
+                cfg,
+                &mut next_val,
+                &mut next_inst,
+            );
+        }
 
         // 1. Legalize mandatory-RMW / Select live-input collisions.
         legalize_block(
@@ -272,6 +292,70 @@ fn max_inst_id(kernel: &Kernel) -> u32 {
         .map(|i| i.id.0)
         .max()
         .unwrap_or(0)
+}
+
+fn legalize_unmatched_macs(
+    blk: &mut Block,
+    poked_imms: &[PokedDecl],
+    rules: &EmittableRules<'_>,
+    cfg: &ExportConfig,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) {
+    let mut out = Vec::with_capacity(blk.insts.len());
+    for inst in blk.insts.drain(..) {
+        if let Op::Mac {
+            p1: Some(p1),
+            neg_p1: true,
+            w: Some(w),
+            p2: Some(p2),
+            half: false,
+            w_mul_c: false,
+        } = inst.op.clone()
+        {
+            let has_cands = enumerate_candidates(blk.id, &inst, poked_imms, rules, cfg)
+                .map(|c| !c.is_empty())
+                .unwrap_or(false);
+            if !has_cands && inst.results.len() == 1 {
+                let tmp = ValueId(*next_val);
+                *next_val += 1;
+                let step1 = Inst {
+                    id: InstId(*next_inst),
+                    op: Op::Mac {
+                        p1: Some(p1),
+                        neg_p1: true,
+                        w: Some(w),
+                        p2: None,
+                        half: false,
+                        w_mul_c: false,
+                    },
+                    results: vec![tmp],
+                    pred: inst.pred,
+                    origin: inst.origin,
+                };
+                *next_inst += 1;
+                let step2 = Inst {
+                    id: inst.id,
+                    op: Op::Mac {
+                        p1: Some(p2),
+                        neg_p1: false,
+                        w: Some(Operand::Val(tmp)),
+                        p2: None,
+                        half: false,
+                        w_mul_c: false,
+                    },
+                    results: inst.results,
+                    pred: inst.pred,
+                    origin: inst.origin,
+                };
+                out.push(step1);
+                out.push(step2);
+                continue;
+            }
+        }
+        out.push(inst);
+    }
+    blk.insts = out;
 }
 
 fn legalize_block(
