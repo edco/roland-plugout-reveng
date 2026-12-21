@@ -229,15 +229,19 @@ def parse_operand(kind, text):
             raise codec.CodecError("%r is not a hidden register (h4..h7)" % t)
         return codec.Arg("num", int(m.group(1)), t)
     if kind == "label":
-        # a jump target: the disassembler writes the offset itself (`.+3`), and
-        # that is the only form the table can place without a linker
+        # a jump target: relative offset (`.+3@0`) for `jmp`, or absolute
+        # 16-bit PRG halfword address (`0x3d33@0`) for `jmp_abs`
         m = re.fullmatch(r"[.]([+-]\d+)(?:@(\d+))?", t)
-        if not m:
-            raise codec.CodecError(
-                "%r is not a jump offset: write `.%%+d` words from the instruction "
-                "end (spec 5.4b); symbolic labels need a linker" % t)
-        return codec.Arg("label", int(m.group(1)), t,
-                         at_byte=int(m.group(2)) if m.group(2) else None)
+        if m:
+            return codec.Arg("label", int(m.group(1)), t,
+                             at_byte=int(m.group(2)) if m.group(2) else None)
+        m_abs = re.fullmatch(r"0[xX]([0-9a-fA-F]{1,4})(?:@(\d+))?", t)
+        if m_abs:
+            return codec.Arg("label", int(m_abs.group(1), 16), t,
+                             at_byte=int(m_abs.group(2)) if m_abs.group(2) else None)
+        raise codec.CodecError(
+            "%r is not a jump offset: write `.%%+d` words from the instruction "
+            "end (spec 5.4b) or `0xNNNN` for `jmp_abs`; symbolic labels need a linker" % t)
     raise codec.CodecError("operands of kind %r are not supported" % kind)
 
 

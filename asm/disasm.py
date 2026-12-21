@@ -563,14 +563,16 @@ def cond_text(table, form, w, body=None, pos=None, letters=None, stream=None, ar
 
 
 def jump_text(table, form, w, body=None, pos=None, letters=None, stream=None, array=None, refs=None):
-    """spec 5.4b: the offset is the signed 16-bit value in the slot word Y>>1"""
+    """spec 5.4b: relative jmp (009Y) or absolute jmp_abs (00a0)"""
     slot = (w & 0xF) >> 1
     words = list(array) if array is not None else []
     if slot >= len(words):
         return None
     word = words[slot]
-    off = word - 0x10000 if word & 0x8000 else word
     v, fields = codec.decode(form, [w])
+    if v.mnemonic == "jmp_abs":
+        return "jmp_abs 0x%04x@%d" % (word, slot), _status(v, fields)
+    off = word - 0x10000 if word & 0x8000 else word
     return "jmp .%+d@%d" % (off, slot), _status(v, fields)
 
 

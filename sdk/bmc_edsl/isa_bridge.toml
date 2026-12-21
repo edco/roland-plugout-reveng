@@ -2368,6 +2368,14 @@ kind = "bundle_control"
 role = "jump"
 
 [[rules]]
+family = "jmp"
+mnemonic = "jmp_abs"
+policy = "lift_only"
+[rules.action]
+kind = "bundle_control"
+role = "jump"
+
+[[rules]]
 family = "empty"
 mnemonic = "noop"
 [rules.action]

@@ -12544,6 +12544,29 @@
             }
           ],
           "$doc": "the Y field selects which slot word holds the offset; the assembler writes it into the instruction's last word"
+        },
+        {
+          "mnemonic": "jmp_abs",
+          "status": "measured",
+          "when": {
+            "tag": 10,
+            "Y": 0
+          },
+          "fields": {
+            "tag": 10,
+            "Y": 0,
+            "hi4": {
+              "free": true
+            }
+          },
+          "result": "jump to the absolute 16-bit program halfword address stored at slot 0, with 1-bundle delay slot",
+          "evidence": [
+            {
+              "kind": "measured",
+              "tag": "live DSP5 micro-probe 2026-12-21: 0b03 00a0 <abs_hw> and 3b06 00a0 00a2 0812 <abs_hw> 0x5800 jump to abs_hw after 1 delay-slot bundle; cross-section targets in seg4 (0x0ea7 = 0x0e95 + 0x12) and seg42 (0x3d33 = 0x3d21 + 0x12)"
+            }
+          ],
+          "$doc": "00a0: target is an unsigned 16-bit absolute PRG halfword address in slot 0. 00a2 (Y=2) is intentionally left undecoded here because live probing showed it does not perform a second jump."
         }
       ],
       "$doc_slot": "spec 5.4b: the offset is the signed 16-bit word at slot Y>>1 of the immediate stream / free slots. In a class with no R position (0x058 = C + I...) it is one of the trailing I words.",
