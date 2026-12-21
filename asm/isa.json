@@ -11574,12 +11574,17 @@
             "R",
             "Y"
           ],
-          "result": "rD <- bank 2[Y] (mode 0x8a)",
+          "result": "rD <- bank 2[h6 + Y] (mode 0x8a, no post-inc)",
           "evidence": [
             {
               "kind": "measured-on-hardware",
               "tag": "P8-S2 2026-12-15",
               "note": "Silicon-verified Bank 2 transfer (mode 0x8a: st->flat B2[2]=3.375, flat->ld=5.125)."
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP5-B2IDX 2026-12-21",
+              "note": "Mode 0x88..0x8f are Bank-2 indexed by h4..h7 with bit 2 (+4) = post-inc (hN++). 0x8a uses h6, no post-inc (with h4=1,h5=2,h6=3,h7=4,Y=0: LD/ST hit B2[3]; two back-to-back ST overwrite B2[1])."
             }
           ]
         },
@@ -11604,12 +11609,17 @@
             "R",
             "Y"
           ],
-          "result": "bank 2[Y] <- r(R-8) (mode 0x8a)",
+          "result": "bank 2[h6 + Y] <- r(R-8) (mode 0x8a, no post-inc)",
           "evidence": [
             {
               "kind": "measured-on-hardware",
               "tag": "P8-S2 2026-12-15",
               "note": "Silicon-verified Bank 2 transfer (mode 0x8a: st->flat B2[2]=3.375, flat->ld=5.125)."
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP5-B2IDX 2026-12-21",
+              "note": "Mode 0x88..0x8f are Bank-2 indexed by h4..h7 with bit 2 (+4) = post-inc (hN++). 0x8a uses h6, no post-inc (two back-to-back ST 1.5, 2.5 from h6=1 yield [(1, 2.5)])."
             }
           ]
         },
@@ -11634,12 +11644,17 @@
             "R",
             "Y"
           ],
-          "result": "bank 2[Y] <- r(R-8) (mode 0x8c)",
+          "result": "bank 2[h4 + Y] <- r(R-8); h4 += 1 (mode 0x8c, post-inc)",
           "evidence": [
             {
               "kind": "measured-on-hardware",
               "tag": "P8-S2 2026-12-15",
               "note": "Silicon-verified Bank 2 store (mode 0x8c, R>=8: st->flat B2[2]=3.375)."
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP5-B2IDX 2026-12-21",
+              "note": "Mode 0x88..0x8f are Bank-2 indexed by h4..h7 with bit 2 (+4) = post-inc (hN++). 0x8c uses h4 with post-inc (with h4=1,Y=0: two back-to-back ST 1.5, 2.5 yield [(1, 1.5), (2, 2.5)])."
             }
           ]
         },
