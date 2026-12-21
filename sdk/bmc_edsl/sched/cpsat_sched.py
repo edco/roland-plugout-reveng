@@ -469,7 +469,7 @@ def list_schedule_block(
 
             trial_ops = cur_ops + group_members
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = 0
             n_non_r_mac_c = 0
             cc_true: dict[int, int] = defaultdict(int)
             cc_false: dict[int, int] = defaultdict(int)
@@ -481,6 +481,8 @@ def list_schedule_block(
                     n_expsplit += 1
                 if cand.mnemonic in ("min", "max"):
                     n_minmax += 1
+                if cand.mnemonic == "hset":
+                    n_hset += 1
                 if cand.unit in UNITS:
                     unit_counts[UNITS.index(cand.unit)] += 1
                 if cand.unit == "M":
@@ -511,7 +513,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -678,7 +680,7 @@ def _inorder_schedule_block(
 
                 trial_ops = cur_ops + grp
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
                 bank_ports: dict[tuple[int, bool], int] = defaultdict(int)
@@ -686,6 +688,8 @@ def _inorder_schedule_block(
                     cand = prob.insts[m].candidates[chosen_cand[m]]
                     if cand.mnemonic == "expsplit":
                         n_expsplit += 1
+                    if cand.mnemonic == "hset":
+                        n_hset += 1
                     if cand.unit in UNITS:
                         unit_counts[UNITS.index(cand.unit)] += 1
                     if cand.unit == "M":
@@ -715,7 +719,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -1127,6 +1131,14 @@ def schedule_block_cpsat(
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic in ("min", "max")
     ]
+    # Corpus & class-table law (0/1567 stock segments dual-issue `hset`; no `CCTT` class):
+    # allow at most 1 `hset` per cycle.
+    hset_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic == "hset"
+    ]
 
     ref_cands: list[tuple[int, int]] = []
     jmp_cands: list[tuple[int, int]] = []
@@ -1209,6 +1221,11 @@ def schedule_block_cpsat(
         mm_terms = [exec_cand[i][k][t] for i, k in minmax_cands if t in exec_cand[i][k]]
         if len(mm_terms) > 1:
             model.Add(sum(mm_terms) <= 1)
+
+        # Corpus & class-table law: at most 1 `hset` per cycle (avoids invalid `CCTT`).
+        hset_terms = [exec_cand[i][k][t] for i, k in hset_cands if t in exec_cand[i][k]]
+        if len(hset_terms) > 1:
+            model.Add(sum(hset_terms) <= 1)
 
         # Slot-array prefix words: MAC `N` words + ref words + jmp words.
         mac_terms = [exec_cand[i][k][t] for i, k in unit_cands["M"] if t in exec_cand[i][k]]
