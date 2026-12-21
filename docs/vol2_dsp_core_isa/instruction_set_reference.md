@@ -191,13 +191,21 @@ Consequences for a compiler: **data-dependent control is possible**: compute (or
 group, one instruction of distance, then a C word picks which op of an instruction runs (e.g. `x12`: skip op 1 if
 true, op 2 if false) or whether a **jump** (§5.4b) is taken: if/else, switch, and loops (backward jumps).
 
-* **`0x00a0` / `0x00a2` (`cond 0, 10, 0 | cond 0, 10, 2`) = absolute subroutine call into `sec1` (proven 2026-12-21 across `seg3`, `seg4`, `seg42`):**
-  The undecoded `.slot @0` word in `0x00a0`/`0x00a2` bundles (`0x3d33` in `seg42`, `0x0ea7` in `seg4`, `0x429e`/`0x169d` in `seg3`) is **not** an opcode — it is a **16-bit absolute program halfword target address** inside the shared `sec1` subroutine after `.words 001f`:
-  - `seg4`: `.words 001f` at hw `0x0e95` (`3,733`), call target `0x0ea7` (`3,751`) → **exact delta `+18` hw (`0x12`)**
-  - `seg42`: `.words 001f` at hw `0x3d21` (`15,649`), call target `0x3d33` (`15,667`) → **exact delta `+18` hw (`0x12`)**
-  - Both `seg4.s` and `seg42.s` have the **byte-for-byte identical 9-bundle `sec1` subroutine** after `.words 001f` (`f5`, `stidx_h7`, `hset h5, r4`, 4× `stb2_8c`, `cond 0,15,8`).
-  - The paired `@1` word (`0x5800/5000/5a00/5e00` in `seg42`; `0x2010/2390/2710/...` with `+0x380` stride in `seg4`) is the delay-ring descriptor/argument passed alongside `h7..h4`.
-  - **Why standalone `stock:42` `sec0` stalled:** without `sec1` packed after `.words 001f`, `0x00a0` jumps to `0x3d33` (empty/NOP-filled memory) and never returns. Neutralizing `0x00a0 0x00a2 0x0812` → `0x00e8` in `dsp_silicon_harness.py` (`2f96019`) bypasses the call so standalone `DT1` arithmetic can be measured (`7/7` nz on `b1400..b1412`, `6/10` nz on full `15,649`-hw `stock42_sec0` at `s=2`). Under that bypass, changing `0x3d33` leaves standalone `DT1` unchanged only because the call itself was skipped.
+* **`0x00a0` / `0x00a2` (`cond 0, 10, 0 | cond 0, 10, 2`) = absolute jump/call with 1-bundle delay slot (live-verified 2026-12-21 on DSP5; across `seg3`, `seg4`, `seg42`):**
+  The undecoded `.slot @0` word in `0x00a0`/`0x00a2` bundles (`0x3d33` in `seg42`, `0x0ea7` in `seg4`, `0x429e`/`0x169d`/`0x41dc` in `seg3`) is **not** an opcode — it is a **16-bit absolute program halfword target address** inside `PRG` RAM:
+  - **Live DSP5 micro-probe** (`0b03 00a0 <abs_hw>` and `3b06 00a0 00a2 0812 <abs_hw> 0x5800` with `wrap_for_standalone` prologue accounted for, `pro_len = 28`):
+    - Instruction before `0x00a0` executes (`0x2000 = 1.88`).
+    - **1-bundle delay slot** immediately after `0x00a0` executes (`0x2001 = 1.91`).
+    - Instructions after the delay slot are skipped (`0x2003 = 0, 0x2004 = 0`).
+    - Target bundle at `abs_hw` executes (`0x2002 = 1.92`).
+    - `3b06 00a0 00a2 0812 <t0> 0x5800` runs cleanly on live DSP5 **without** neutralizing `0x00a0`/`0x00a2`/`0x0812` as long as `t0` points to valid code.
+    - Adding `0b02 00f8` at the end of the target did not return to `0x2003` in this standalone test (so `0x00a0` behaves as a 1-delay-slot `jmp_abs`, not a self-contained call/ret with `0x00f8`).
+  - **Cross-segment evidence:**
+    - `seg4`: `.words 001f` at hw `0x0e95` (`3,733`), target `0x0ea7` (`3,751`) → **exact delta `+18` hw (`0x12`)**
+    - `seg42`: `.words 001f` at hw `0x3d21` (`15,649`), target `0x3d33` (`15,667`) → **exact delta `+18` hw (`0x12`)**
+    - Both `seg4.s` and `seg42.s` have the **byte-for-byte identical 9-bundle `sec1` subroutine** after `.words 001f` (`f5`, `stidx_h7`, `hset h5, r4`, 4× `stb2_8c`, `cond 0,15,8`).
+    - The paired `@1` word (`0x5800/5000/5a00/5e00` in `seg42`; `0x2010/2390/2710/...` with `+0x380` stride in `seg4`) is the delay-ring descriptor/argument passed alongside `h7..h4`.
+  - **Why standalone `stock:42` `sec0` stalled:** without `sec1` packed after `.words 001f`, `0x00a0` jumped to `0x3d33` (empty/NOP-filled memory) and never returned. Neutralizing `0x00a0 0x00a2 0x0812` → `0x00e8` in `dsp_silicon_harness.py` (`2f96019`) bypasses the jump for isolated `DT1` measurement (`7/7` nz on `b1400..b1412`, `6/10` nz on full `15,649`-hw `stock42_sec0` at `s=2`).
 
 ## 9. Transfers and memory
 
