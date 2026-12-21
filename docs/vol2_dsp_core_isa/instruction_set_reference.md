@@ -191,8 +191,13 @@ Consequences for a compiler: **data-dependent control is possible**: compute (or
 group, one instruction of distance, then a C word picks which op of an instruction runs (e.g. `x12`: skip op 1 if
 true, op 2 if false) or whether a **jump** (§5.4b) is taken: if/else, switch, and loops (backward jumps).
 
-* **`cond 0, 10, 0 | cond 0, 10, 2 | cond 4, 1, 2` + `.slot @0 0x3d33` (measured 2026-12-21, live DSP5, `stock:42` `b1404`/`b1418`/`b1468`/`b1477`):**
-  Headers `0x7508` (`cls=0x3a8`), `0x3b06` (`cls=0x1d8`), and `0xe10a` (`cls=0x708`) carry operand triple `0x00a0 0x00a2 0x0812` wrapping an undecoded `.slot @0 0x3d33` + `0x5800`/`0x5000`/`0x5a00`/`0x5e00` pair after `h7`/`h6`/`h5`/`h4` descriptor setup. Standalone on DSP5, even in the `107`-hw window `b1400..b1412`, this stalls/zeroes the entire frame (`0/7` nz). Redirecting `st [0x2002] -> [0x24ff]`, zeroing `0x3d33/0x5800`, or neutralizing `0x00a2` alone still stalls (`0/7`). Replacing all three words with `0x00e8` bypasses the stall so standalone `DT1` outputs can be measured (`7/7` nz: `0x2002=0.3574`, `0x2003=0.4805`, `0x211e=0.4766`). Under that standalone bypass (no external delay-ring/engine context armed), changing `0x3d33` + `0x5800`/`0x5000`/`0x5a00`/`0x5e00`/`0x0000` leaves the checked `DT1` cells unchanged; this does **not** prove `0x3d33` is a no-op in the live engine.
+* **`0x00a0` / `0x00a2` (`cond 0, 10, 0 | cond 0, 10, 2`) = absolute subroutine call into `sec1` (proven 2026-12-21 across `seg3`, `seg4`, `seg42`):**
+  The undecoded `.slot @0` word in `0x00a0`/`0x00a2` bundles (`0x3d33` in `seg42`, `0x0ea7` in `seg4`, `0x429e`/`0x169d` in `seg3`) is **not** an opcode — it is a **16-bit absolute program halfword target address** inside the shared `sec1` subroutine after `.words 001f`:
+  - `seg4`: `.words 001f` at hw `0x0e95` (`3,733`), call target `0x0ea7` (`3,751`) → **exact delta `+18` hw (`0x12`)**
+  - `seg42`: `.words 001f` at hw `0x3d21` (`15,649`), call target `0x3d33` (`15,667`) → **exact delta `+18` hw (`0x12`)**
+  - Both `seg4.s` and `seg42.s` have the **byte-for-byte identical 9-bundle `sec1` subroutine** after `.words 001f` (`f5`, `stidx_h7`, `hset h5, r4`, 4× `stb2_8c`, `cond 0,15,8`).
+  - The paired `@1` word (`0x5800/5000/5a00/5e00` in `seg42`; `0x2010/2390/2710/...` with `+0x380` stride in `seg4`) is the delay-ring descriptor/argument passed alongside `h7..h4`.
+  - **Why standalone `stock:42` `sec0` stalled:** without `sec1` packed after `.words 001f`, `0x00a0` jumps to `0x3d33` (empty/NOP-filled memory) and never returns. Neutralizing `0x00a0 0x00a2 0x0812` → `0x00e8` in `dsp_silicon_harness.py` (`2f96019`) bypasses the call so standalone `DT1` arithmetic can be measured (`7/7` nz on `b1400..b1412`, `6/10` nz on full `15,649`-hw `stock42_sec0` at `s=2`). Under that bypass, changing `0x3d33` leaves standalone `DT1` unchanged only because the call itself was skipped.
 
 ## 9. Transfers and memory
 
