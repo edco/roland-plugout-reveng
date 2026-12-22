@@ -510,6 +510,12 @@ def list_schedule_block(
                 for m in trial_ops
             ):
                 return False
+            # CCTT pair lock: pair `cond` bundles stay at the certified 4-unit shape.
+            if len(trial_ops) > 4 and any(
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic == "cond"
+                for m in trial_ops
+            ):
+                return False
             unit_counts = [0, 0, 0, 0, 0]
             n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = 0
             n_non_r_mac_c = 0
@@ -726,6 +732,12 @@ def _inorder_schedule_block(
                 trial_ops = cur_ops + grp
                 if len(trial_ops) > 1 and any(
                     prob.insts[m].candidates[chosen_cand[m]].mnemonic in SOLO_CTRL_MNEMS
+                    for m in trial_ops
+                ):
+                    continue
+                # CCTT pair lock: pair `cond` bundles stay at the certified 4-unit shape.
+                if len(trial_ops) > 4 and any(
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic == "cond"
                     for m in trial_ops
                 ):
                     continue
@@ -1235,6 +1247,18 @@ def schedule_block_cpsat(
         (i, inst.mul_units) for i, inst in enumerate(prob.insts) if inst.mul_units > 0
     ]
 
+    # Tier 2b-B CCTT pair law: the stock pair bundle (`store_indexed_pair`: 2 conds +
+    # 2 indexed stores, class 0x3b0 `7605 1030 0e21 f8c0 f8c0`) is silicon-certified
+    # ONLY in the exact 4-unit shape; the conds' slot-skip indices address the store
+    # slots, which shift if a 5th unit co-issues (0x708 pair+hset mis-skips `hset`).
+    # A pair `cond` unit therefore locks its bundle to at most 4 executing ops.
+    cond_pair_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic == "cond"
+    ]
+
     # Silicon law (DSP0 2026-12-21): at most 1 `expsplit` per cycle.
     expsplit_cands: list[tuple[int, int]] = [
         (i, k)
@@ -1337,8 +1361,15 @@ def schedule_block_cpsat(
         # Solo control ops (`call`, `call_if_else`, `jmp_abs`, `ret`) never co-schedule with
         # other instructions so delay-slot NOPs and `cond` skip indices remain unambiguous.
         solo_terms = [exec_cand[i][k][t] for i, k in solo_ctrl_cands if t in exec_cand[i][k]]
+        all_ops_t = [exec_at[i][t] for i in range(n_insts) if t in exec_at[i]]
+        # CCTT pair bundle lock (see `cond_pair_cands` above).
+        cp_terms = [exec_cand[i][k][t] for i, k in cond_pair_cands if t in exec_cand[i][k]]
+        if cp_terms:
+            has_cp = model.NewBoolVar(f"cpair_{t}")
+            model.Add(sum(cp_terms) >= 1).OnlyEnforceIf(has_cp)
+            model.Add(sum(cp_terms) == 0).OnlyEnforceIf(has_cp.Not())
+            model.Add(sum(all_ops_t) <= 4).OnlyEnforceIf(has_cp)
         if solo_terms:
-            all_ops_t = [exec_at[i][t] for i in range(n_insts) if t in exec_at[i]]
             has_solo = model.NewBoolVar(f"solo_{t}")
             model.Add(sum(solo_terms) == 1).OnlyEnforceIf(has_solo)
             model.Add(sum(solo_terms) == 0).OnlyEnforceIf(has_solo.Not())
@@ -1970,10 +2001,13 @@ def schedule_block(
     max_passes: int = 1,
     sweep: str = "fwd",
     relax_boundary: bool = True,
+    cpsat_small_blocks: bool = False,
 ) -> dict[str, Any]:
     if mode == "list" or not HAS_ORTOOLS:
         return list_schedule_block(prob, classes)
-    if mode == "rolling" or (mode == "auto" and len(prob.insts) > window_threshold):
+    if mode in ("rolling", "auto") and (
+        len(prob.insts) > window_threshold or not cpsat_small_blocks
+    ):
         wt = window_time_s if window_time_s is not None else min(3.0, time_limit_s)
         return schedule_block_rolling(
             prob,
@@ -1985,6 +2019,30 @@ def schedule_block(
             sweep=sweep,
             relax_boundary=relax_boundary,
         )
+    # Small block under `rolling` with `cpsat_small_blocks`: full CP-SAT; fall back
+    # to a rolling window if a tight model (clobber-injected loops) says INFEASIBLE.
+    if mode == "rolling":
+        res = schedule_block_cpsat(
+            prob,
+            classes,
+            time_limit_s=time_limit_s,
+            num_workers=num_workers,
+            random_seed=random_seed,
+            max_cycles=max_cycles,
+            strict_no_regression=strict_no_regression,
+        )
+        if res.get("status") == "INFEASIBLE":
+            return schedule_block_rolling(
+                prob,
+                classes,
+                window_time_s=window_time_s if window_time_s is not None else min(3.0, time_limit_s),
+                num_workers=num_workers,
+                random_seed=random_seed,
+                max_passes=max_passes,
+                sweep=sweep,
+                relax_boundary=relax_boundary,
+            )
+        return res
     return schedule_block_cpsat(
         prob,
         classes,

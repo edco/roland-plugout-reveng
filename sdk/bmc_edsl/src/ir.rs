@@ -483,6 +483,18 @@ pub enum Op {
         on_true: Operand,
         on_false: Operand,
     },
+    /// Bundle-level `cond` unit word (slot-skip mask): `cond <cc>, <skip_true>, <skip_false>`
+    /// with 1-based in-bundle unit indices. Tier 2b-B (DSP5 2026-12-22): stock `sec1`
+    /// clears the delay window 2 words/bundle with the CCTT class-0x3b0 bundle
+    /// `cond 8,3,0 | cond 7,2,1 | stb2_8c r7,0 | stb2_8c r7,0` (`7605 1030 0e21 f8c0 f8c0`);
+    /// bare dual-store bundles ALIAS to ONE word (AUDIO_AND_DSP.md §6), so the pair
+    /// conds co-schedule with the store pair. Flag groups 7/8 are never written
+    /// (gate-audited), so the stores always execute.
+    Cond {
+        cond: CondPred,
+        skip_true: u8,
+        skip_false: u8,
+    },
 
     // --- Subroutines & Absolute Control Flow ---
     /// Subroutine call (`0x00aY <target>`), optionally predicated by `Inst::pred`.
@@ -545,6 +557,7 @@ impl Op {
             | Self::Dsp6EnvWrite { .. }
             | Self::Cmp(_, _)
             | Self::SetFlags { .. }
+            | Self::Cond { .. }
             | Self::TailCall { .. }
             | Self::Ret { .. }
             | Self::Nop => 0,
@@ -694,6 +707,7 @@ impl Op {
             | Self::LoadDirect(_)
             | Self::LoadIndexed { .. }
             | Self::SetFlags { src: None, .. }
+            | Self::Cond { .. }
             | Self::TailCall { .. }
             | Self::Nop => {}
         }
@@ -740,7 +754,7 @@ impl Op {
                 }
                 set.writes.push(Effect::Flags(*group));
             }
-            Self::Select { .. } => {
+            Self::Select { .. } | Self::Cond { .. } => {
                 // Condition codes index into the 5 hardware flag groups.
                 for g in [FlagGroup::G1, FlagGroup::G2, FlagGroup::G3, FlagGroup::G4, FlagGroup::G5] {
                     set.reads.push(Effect::Flags(g));

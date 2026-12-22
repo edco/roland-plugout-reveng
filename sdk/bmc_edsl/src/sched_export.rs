@@ -685,6 +685,9 @@ fn export_single_block(
 
         let (cond_cc, cond_negate) = match (&inst.op, inst.pred) {
             (Op::Select { cond, .. }, _) => (Some(cond.cc.0), cond.negate),
+            // The pair `cond` op IS the cond unit word: its `pred` only drives flag-read
+            // edges; emitting `cond_cc` would synthesize a SECOND cond word for it.
+            (Op::Cond { .. }, _) => (None, false),
             (_, Some(p)) => (Some(p.cc.0), p.negate),
             _ => (None, false),
         };
@@ -852,6 +855,20 @@ fn enumerate_candidates(
         Op::Nop => Ok(vec![CandidateJson {
             mnemonic: "noop".into(),
             unit: "NONE".into(),
+            uses_ref: false,
+            imm_byte_sizes: Vec::new(),
+            latency: 0,
+            rmw_pairs: Vec::new(),
+            fixed_regs: Vec::new(),
+            adj_regs: Vec::new(),
+        }]),
+
+        // Bundle-level slot-skip `cond` unit word (Tier 2b-B pair conds): a C-unit word
+        // with literal `cc, skip_true, skip_false` fields carried in `inst_meta.numbers`
+        // (the bridge `cond` rule is import-side `bundle_control`, so no ISA variant map).
+        Op::Cond { .. } => Ok(vec![CandidateJson {
+            mnemonic: "cond".into(),
+            unit: "C".into(),
             uses_ref: false,
             imm_byte_sizes: Vec::new(),
             latency: 0,
@@ -1599,6 +1616,9 @@ fn build_dep_edges(
     // DSP5; the hardware unit-increment sequences addresses inside the bundle, net +2).
     // Tracked as (inst_id, bank_ix, hreg_ix) of the previous pairable store.
     let mut pair_pending: Option<(u32, usize, usize)> = None;
+    // The (store1, store2) pair group stays open for the two pair `cond` unit words
+    // (`store_indexed_pair` emits them right after the stores); any other op closes it.
+    let mut pair_group: Option<(u32, u32)> = None;
 
     for inst in &blk.insts {
         let id = inst.id.0;
@@ -1777,6 +1797,14 @@ fn build_dep_edges(
                 if let Some(prev) = last_cmp { add_edge(prev, id, 1, None); }
                 last_cmp = Some(id);
             }
+            Op::Cond { .. } => {
+                // Tier 2b-B pair cond: pin this cond unit word into the (store1, store2)
+                // pair bundle (exact delta 0; stock CCTT class-0x3b0 pair form).
+                if let Some((s1, s2)) = pair_group {
+                    add_edge(s1, id, 0, Some(0));
+                    add_edge(s2, id, 0, Some(0));
+                }
+            }
             Op::SetFlags { group, src } => {
                 // Same-cycle link to the unit whose flags are being latched!
                 let producer = match src {
@@ -1827,6 +1855,15 @@ fn build_dep_edges(
         // edges form disjoint 2-store groups (4+ stores in one bundle = 4W = dropped).
         pair_pending = if store_key.is_some() && pair_prev.is_none() {
             store_key.map(|(b, h)| (id, b, h))
+        } else {
+            None
+        };
+        // Keep the completed pair group open across consecutive pair `cond` ops; any
+        // other op (or new store) closes it.
+        pair_group = if let Some(pid) = pair_prev {
+            Some((pid, id))
+        } else if matches!(inst.op, Op::Cond { .. }) {
+            pair_group
         } else {
             None
         };
@@ -2068,6 +2105,12 @@ fn build_inst_meta(
             if let Some(m) = operand_imm_meta("W", *addend, poked_imms, cfg) {
                 imms.push(m);
             }
+        }
+        Op::Cond { cond, skip_true, skip_false } => {
+            // Literal `cond <cc>, <skip_true>, <skip_false>` unit-word fields for `emit_asm.py`.
+            numbers.insert("cc".into(), cond.cc.0 as i32);
+            numbers.insert("skip_true".into(), *skip_true as i32);
+            numbers.insert("skip_false".into(), *skip_false as i32);
         }
         Op::Mac { p1, w, p2, .. } => {
             if let Some(t) = p1 {
@@ -2314,6 +2357,7 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
         Op::LoadDirect(_)
         | Op::LoadIndexed { .. }
         | Op::SetFlags { .. }
+        | Op::Cond { .. }
         | Op::ReadF5 { .. }
         | Op::TailCall { .. }
         | Op::Nop => false,

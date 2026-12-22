@@ -303,6 +303,11 @@ def format_unit_tokens(
         return f"jmp __JMP_BLK_{meta['jump_target_block']}__@{jmp_slot}"
     if mnem == "ret":
         return "ret"
+    if mnem == "cond":
+        # Bundle-level slot-skip `cond` unit word (Tier 2b-B pair conds): literal
+        # `cc, skip_true, skip_false` fields from `inst_meta.numbers` (export side).
+        n = meta.get("numbers", {})
+        return f"cond {n['cc']}, {n['skip_true']}, {n['skip_false']}"
     if mnem in ("call", "jmp_abs"):
         ct = meta["call_target"]
         addr = int(ct["addr"]) & 0xFFFF if ct["kind"] == "abs" else 0

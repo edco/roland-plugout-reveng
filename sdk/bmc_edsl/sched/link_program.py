@@ -54,6 +54,13 @@ def _inject_clobbers(bundle: dict[str, Any], sub_clobbers: dict[str, set[int]]) 
             if ct is None and cft is None:
                 new_insts.append(item)
                 continue
+            # Tail jumps (`jmp` family: `tail_call`, `tail_call_if`, back-edges) never
+            # return, so no caller value survives them; injecting callee clobbers there
+            # over-constrains the caller's register allocation (e.g. the `sec1_clear_word*`
+            # loops writing all of r0..r7 make their callers INFEASIBLE).
+            if meta.get("family") == "jmp":
+                new_insts.append(item)
+                continue
             clob: set[int] = set(int(r) for r in item.get("clobber_regs", ()))
             for t in (ct, cft):
                 if t and t.get("kind") == "sym" and t["name"] in sub_clobbers:
@@ -129,6 +136,7 @@ def _compile_kernel_bundle(
     mode: str = "auto",
     window_time_s: float | None = None,
     random_seed: int | None = 101,
+    cpsat_small_blocks: bool = False,
 ) -> tuple[dict[str, Any], set[int]]:
     patched = _inject_clobbers(bundle, sub_clobbers)
     sched_blocks = cpsat_sched.schedule_kernel_blocks(
@@ -138,6 +146,7 @@ def _compile_kernel_bundle(
         time_limit_s=time_limit_s,
         window_time_s=window_time_s,
         random_seed=random_seed,
+        cpsat_small_blocks=cpsat_small_blocks,
     )
     for raw_blk, sb in zip(patched["blocks"], sched_blocks):
         if raw_blk.get("insts") and sb.get("status") == "INFEASIBLE":
@@ -164,6 +173,7 @@ def link_program(
     mode: str = "auto",
     window_time_s: float | None = None,
     random_seed: int | None = 101,
+    cpsat_small_blocks: bool = False,
 ) -> dict[str, Any]:
     """Schedule, emit, place, and relocate a full multi-section `ExportedProgram`."""
     isa_path = RPR_ROOT / "asm" / "isa.json"
@@ -177,6 +187,7 @@ def link_program(
         em, clob = _compile_kernel_bundle(
             sub["bundle"], classes, sub_clobbers, time_limit_s=time_limit_s,
             mode=mode, window_time_s=window_time_s, random_seed=random_seed,
+            cpsat_small_blocks=cpsat_small_blocks,
         )
         sub_emitted[sub["name"]] = (sub["placement"], em)
         sub_clobbers[sub["name"]] = clob
@@ -184,6 +195,7 @@ def link_program(
     main_emitted, _ = _compile_kernel_bundle(
         prog["main"], classes, sub_clobbers, time_limit_s=time_limit_s,
         mode=mode, window_time_s=window_time_s, random_seed=random_seed,
+        cpsat_small_blocks=cpsat_small_blocks,
     )
 
     # 2. Group units into ordered sections + explicit `at_hw` items.
@@ -321,6 +333,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=("auto", "rolling", "list", "cpsat"), default="auto", help="Scheduler mode")
     ap.add_argument("--window-time", type=float, default=None, help="Per-window time limit for rolling mode (s)")
     ap.add_argument("--seed", type=int, default=101, help="CP-SAT random_seed for rolling/cpsat scheduling (default: 101)")
+    ap.add_argument("--cpsat-small-blocks", action="store_true", help="In rolling mode, schedule blocks that fit one window with full CP-SAT (INFEASIBLE falls back to rolling)")
     ap.add_argument("--out", type=Path, help="Output linked .asm.json path")
     args = ap.parse_args()
 
@@ -332,6 +345,7 @@ def main() -> int:
         mode=args.mode,
         window_time_s=args.window_time,
         random_seed=args.seed,
+        cpsat_small_blocks=args.cpsat_small_blocks,
     )
     payload = json.dumps(linked, indent=2)
     if args.out:

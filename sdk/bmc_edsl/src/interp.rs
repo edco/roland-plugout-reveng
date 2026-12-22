@@ -707,7 +707,7 @@ impl<H: HardwareHooks> Interpreter<H> {
                 set1!(self.eval_operand(chosen, kernel, state, vals)?);
             }
 
-            Op::Nop | Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. } => {}
+            Op::Nop | Op::Cond { .. } | Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. } => {}
             Op::Opaque { tag, raw_words, inputs, num_outputs } => {
                 let mut eval_in = Vec::with_capacity(inputs.len());
                 for op in inputs {

@@ -627,6 +627,24 @@ impl KernelBuilder {
         with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s, true)));
     }
 
+    /// 2-words-per-bundle indexed store pair (Tier 2b-B, DSP5 2026-12-22): two post-inc
+    /// stores + the stock `sec1` CCTT pair conds (`cond 8,3,0 | cond 7,2,1`, class 0x3b0,
+    /// silicon-proven `7605 1030 0e21 f8c0 f8c0` writes 2 consecutive words, h4 net += 2;
+    /// bare dual stores ALIAS to one word — `AUDIO_AND_DSP.md` §6). The pair conds gate
+    /// flag groups 7/8, which kernels never write (gate audit), so both stores execute.
+    /// The scheduler pins all four unit words into one bundle (exact-delta-0 edges).
+    pub fn store_indexed_pair(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| {
+            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true));
+            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true));
+            let p8 = CondPred { cc: CondCode(8), negate: false };
+            let p7 = CondPred { cc: CondCode(7), negate: false };
+            c.stmt_void(Some(p8), StmtOp::Cond(p8, 3, 0));
+            c.stmt_void(Some(p7), StmtOp::Cond(p7, 2, 1));
+        });
+    }
+
     pub fn load_reg_indirect(&mut self, bank: MemBank, addr: Sig) -> Sig {
         with_ctx(|c| c.stmt_val(StmtOp::LoadRegIndirect(bank, addr)))
     }
@@ -1015,6 +1033,7 @@ enum StmtOp {
     Dsp6EnvWrite(u8, u8, Sig),
     Cmp(Sig, Sig),
     SetFlags(FlagGroup),
+    Cond(CondPred, u8, u8),
     Frexp(Sig),
     DivSeed(Sig, Sig),
     Newton(Sig, Sig, Sig),
@@ -1283,6 +1302,7 @@ impl Lowerer {
                     | StmtOp::LoadIndexed(..)
                     | StmtOp::ReadF5(_)
                     | StmtOp::SetFlags(_)
+                    | StmtOp::Cond(..)
                     | StmtOp::TailCall(_) => {}
                 }
             }
@@ -1319,6 +1339,7 @@ impl Lowerer {
             StmtOp::Dsp6EnvWrite(ch, r, v) => { let (ch, r, v) = (*ch, *r, *v); Op::Dsp6EnvWrite { channel: ch, reg: r, val: self.lower_operand(v) } }
             StmtOp::Cmp(a, b) => { let (a, b) = (*a, *b); Op::Cmp(self.lower_val(a), self.lower_operand(b)) }
             StmtOp::SetFlags(g) => Op::SetFlags { group: *g, src: None },
+            StmtOp::Cond(c, st, sf) => Op::Cond { cond: *c, skip_true: *st, skip_false: *sf },
             StmtOp::Frexp(x) => { let x = *x; Op::Frexp(self.lower_val(x)) }
             StmtOp::DivSeed(n, d) => { let (n, d) = (*n, *d); Op::DivSeed { num: self.lower_val(n), den: self.lower_val(d) } }
             StmtOp::Newton(d, d1, y) => { let (d, d1, y) = (*d, *d1, *y); Op::Newton { d: self.lower_val(d), d1: self.lower_val(d1), y: self.lower_val(y) } }
