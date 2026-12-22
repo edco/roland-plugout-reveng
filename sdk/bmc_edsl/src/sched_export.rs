@@ -171,6 +171,13 @@ pub struct ExportConfig {
     /// Set `false` for strict 1:1 stock matching (fails with `NoLegalCandidates` if no
     /// single hardware instruction matches, forcing explicit `.round()` boundaries).
     pub legalize_unmatched_mac: bool,
+    /// Co-schedule consecutive same-bank/hreg post-inc indexed stores (`exact_delta == 0`).
+    /// DEFAULT OFF: silicon probe 2026-12-22 (`probe_dual_stb2.py`) shows bare dual-store
+    /// bundles (classes 0x0f0/0x1e0 forms) ALIAS both stores onto `[h4+Y]` and net h4 += 1
+    /// (dropped-word corruption). Stock's 2-words/bundle clear loop uses the CCTT class
+    /// 0x3b0 bundle `cond 8,3,0 | cond 7,2,1 | stb2_8c r7,0 | stb2_8c r7,0` (slot-skip
+    /// conds); pairing is only safe with those conds emitted in the same bundle.
+    pub pair_indexed_stores: bool,
 }
 
 impl Default for ExportConfig {
@@ -184,6 +191,7 @@ impl Default for ExportConfig {
             max_live_regs: 8,
             scratch_pool: Vec::new(),
             legalize_unmatched_mac: true,
+            pair_indexed_stores: false,
         }
     }
 }
@@ -1586,9 +1594,35 @@ fn build_dep_edges(
     let mut last_dsp6: Option<u32> = None;
     let mut last_cmp: Option<u32> = None;
     let mut last_barrier: Option<u32> = None;
+    // Tier 2b-B: consecutive post-inc indexed stores to the same bank/hreg co-schedule
+    // in one bundle (stock:42 `sec1` runs `stb2_8c | stb2_8c` bundles every sample on
+    // DSP5; the hardware unit-increment sequences addresses inside the bundle, net +2).
+    // Tracked as (inst_id, bank_ix, hreg_ix) of the previous pairable store.
+    let mut pair_pending: Option<(u32, usize, usize)> = None;
 
     for inst in &blk.insts {
         let id = inst.id.0;
+
+        // Pairable = unconditional post-inc indexed store on a bank with a 2-write/cycle
+        // port cap (Banks 0/1/2/3/6; Banks 4/5 drop both stores at 2W, `operation_uses.md`).
+        // Pairable = unconditional post-inc indexed store on a bank with a 2-write/cycle
+        // port cap (Banks 0/1/2/3/6; Banks 4/5 drop both stores at 2W, `operation_uses.md`).
+        // Gated by `cfg.pair_indexed_stores` (default OFF, see field doc: bare dual-store
+        // bundles alias on DSP5; only stock's conds-gated CCTT form writes 2 words).
+        let store_key = match &inst.op {
+            Op::StoreIndexed { bank, hreg, post_inc: true, .. }
+                if cfg.pair_indexed_stores
+                    && inst.pred.is_none()
+                    && !matches!(bank.index(), 4 | 5) =>
+            {
+                Some((bank.index(), hreg.index()))
+            }
+            _ => None,
+        };
+        let pair_prev = match (store_key, pair_pending) {
+            (Some((b, h)), Some((pid, pb, ph))) if pb == b && ph == h => Some(pid),
+            _ => None,
+        };
 
         // Every effectful/non-pure op respects prior `Opaque` barriers.
         let eff = inst.op.effects();
@@ -1661,7 +1695,15 @@ fn build_dep_edges(
                 bt.wild_reads.push(id);
             }
             Op::StoreIndexed { bank, hreg, post_inc, .. } => {
-                if let Some(w) = hreg_write[hreg.index()] { add_edge(w, id, 1, None); }
+                // In a pair, the partner is the immediate predecessor and its hreg/bank
+                // chain edges are replaced by the exact-delta-0 same-bundle edge
+                // (hardware unit-increment gives consecutive addresses in-bundle).
+                let pid = pair_prev.unwrap_or(u32::MAX);
+                if let Some(w) = hreg_write[hreg.index()] {
+                    if w != pid {
+                        add_edge(w, id, 1, None);
+                    }
+                }
                 if *post_inc {
                     for &r in &hreg_reads[hreg.index()] { add_edge(r, id, 1, None); }
                     hreg_reads[hreg.index()].clear();
@@ -1671,13 +1713,20 @@ fn build_dep_edges(
                 }
                 let bt = &mut banks[bank.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
-                if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
+                if let Some((w, lat)) = bt.wild_write {
+                    if w != pid {
+                        add_edge(w, id, lat, None);
+                    }
+                }
                 for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
                 for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
                 bt.direct_write.clear();
                 bt.direct_reads.clear();
                 bt.wild_reads.clear();
                 bt.wild_write = Some((id, 1));
+                if pair_prev.is_some() {
+                    add_edge(pid, id, 0, Some(0));
+                }
             }
             Op::LoadRegIndirect { bank, .. } => {
                 let bt = &mut banks[bank.index()];
@@ -1773,6 +1822,14 @@ fn build_dep_edges(
             }
             _ => {}
         }
+
+        // Alternate: the second member of a pair does not seed the next pair, so exact
+        // edges form disjoint 2-store groups (4+ stores in one bundle = 4W = dropped).
+        pair_pending = if store_key.is_some() && pair_prev.is_none() {
+            store_key.map(|(b, h)| (id, b, h))
+        } else {
+            None
+        };
     }
 
     Ok(edges)

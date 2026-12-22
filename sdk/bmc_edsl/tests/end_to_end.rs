@@ -430,3 +430,46 @@ fn e2e_k2_dsp2_mix_tail_and_full_pipeline() {
     let full_emit = run_py_pipeline("k2_dsp2", &full_exp, &isa_path, "auto");
     println!("k2_dsp2 emitted {} halfwords", full_emit["word_count"]);
 }
+
+#[test]
+fn tier1_add3_tree_offers_mac_p1p2c0() {
+    // Tier 1 (k42-optimisation.md): stock seg-42 emits `mac_p1p2c0` (`rD <-
+    // rX + W + Z`, one rounding, MUL-unit 3-input adder) 128x. The bridge
+    // binds it to `add3`, so a single-round 3-term tree must export it as a
+    // candidate next to `sum8`.
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+
+    let k = build_kernel("tier1_add3", |k| {
+        let a = k.slot(0x2030).get();
+        let b = k.slot(0x2031).get();
+        let c = k.slot(0x2032).get();
+        k.slot(0x2033).set((a + b + c).round());
+    });
+
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export tier1_add3");
+
+    let add3 = exported
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .find(|i| {
+            i.candidates
+                .iter()
+                .any(|c| c.mnemonic == "mac_p1p2c0" || c.mnemonic == "sum8")
+        })
+        .expect("3-term tree must lower to a 3-input add op");
+    let mnemonics: Vec<&str> = add3.candidates.iter().map(|c| c.mnemonic.as_str()).collect();
+    assert!(
+        mnemonics.contains(&"mac_p1p2c0"),
+        "mac_p1p2c0 must be a candidate: {mnemonics:?}"
+    );
+    assert!(mnemonics.contains(&"sum8"), "sum8 must stay available: {mnemonics:?}");
+}

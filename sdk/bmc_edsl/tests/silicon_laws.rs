@@ -634,6 +634,85 @@ fn bank2_indexed_post_inc_matches_dsp5_silicon() {
 }
 
 #[test]
+fn tier2b_bank2_post_inc_store_pairs_get_exact_delta_zero() {
+    // Tier 2b-B: consecutive unconditional post-inc indexed stores on a 2W bank
+    // (the `sec1` delay-clear pattern; stock:42 runs `stb2_8c | stb2_8c` bundles
+    // every sample on DSP5, hardware unit-increment sequences addresses in-bundle)
+    // must co-schedule: pairs (0,1) and (2,3) get an exact_delta == 0 edge, and the
+    // intra-pair hreg/bank serial chain edges are suppressed.
+    let kernel = build_kernel("b2_pair_deps", |k| {
+        k.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(1));
+        let v = k.slot(0x2119).get();
+        for _ in 0..4 {
+            k.store_indexed_post_inc(MemBank::Bank2, HReg::H4, 0, v);
+        }
+        k.slot(0x211a).set(v);
+    });
+
+    let (_, isa, bridge, validated) = load_isa_and_bridge();
+    // Default OFF: bare dual-store bundles alias on DSP5 (`probe_dual_stb2.py` 2026-12-22),
+    // so the shipping export must contain NO pair edges...
+    let exported_off = bmc_edsl::sched_export::export_kernel_bundle(
+        &kernel, &isa, &bridge, &validated,
+        &bmc_edsl::sched_export::ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("b2 pair kernel must export (default cfg)");
+    assert!(
+        !exported_off.blocks[0].deps.iter().any(|d| d.exact_delta == Some(0)
+            && d.src_inst != d.dst_inst
+            && exported_off.blocks[0].insts.iter().any(|i| i.inst_id == d.src_inst && i.mem_bank == Some(2) && i.mem_is_write)),
+        "default config must not emit indexed-store pair edges (aliasing law)"
+    );
+
+    // ...pairing is exercised only with the opt-in flag (Tier 2b-B CCTT-conds path).
+    let cfg = bmc_edsl::sched_export::ExportConfig {
+        pair_indexed_stores: true,
+        ..bmc_edsl::sched_export::ExportConfig::default()
+    };
+    let exported = bmc_edsl::sched_export::export_kernel_bundle(
+        &kernel, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
+    )
+    .expect("b2 pair kernel must export (pairing cfg)");
+    let blk = &exported.blocks[0];
+
+    let stores: Vec<u32> = blk
+        .insts
+        .iter()
+        .filter(|i| i.mem_bank == Some(2) && i.mem_is_write)
+        .map(|i| i.inst_id)
+        .collect();
+    assert_eq!(stores.len(), 4, "four Bank-2 stores expected");
+
+    let exact: Vec<(u32, u32)> = blk
+        .deps
+        .iter()
+        .filter(|d| d.exact_delta == Some(0))
+        .map(|d| (d.src_inst, d.dst_inst))
+        .collect();
+    assert_eq!(
+        exact,
+        vec![(stores[0], stores[1]), (stores[2], stores[3])],
+        "store pairs must get exact_delta == 0 co-scheduling edges"
+    );
+
+    // The serial hreg/bank chain edges between pair members must be gone (only
+    // the exact edge connects the pair members).
+    for (a, b) in [(stores[0], stores[1]), (stores[2], stores[3])] {
+        assert!(
+            !blk.deps.iter().any(|d| d.src_inst == a && d.dst_inst == b && d.exact_delta.is_none()),
+            "pair members ({a} -> {b}) must not carry a serial chain edge"
+        );
+    }
+    // The pair TAILS (stores[1], stores[3]) still chain forward to the next store.
+    assert!(
+        blk.deps
+            .iter()
+            .any(|d| d.src_inst == stores[1] && d.dst_inst == stores[2] && d.exact_delta.is_none()),
+        "pair tail must keep the serial chain edge to the next pair"
+    );
+}
+
+#[test]
 fn mac_legalize_natural_vs_strict_mode() {
     use bmc_edsl::edsl::{build_kernel, KernelBuilder};
     use bmc_edsl::sched_export::{export_kernel_bundle, ExportConfig, ExportError};

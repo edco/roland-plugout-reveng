@@ -1142,9 +1142,13 @@ w_mul_c = true
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2c0"
+# Stock seg-42 emits this 128x as the 3-input adder (`rD <- rX + W + Z`, one
+# rounding, MUL-unit tree). Bound to `add3` (Tier 1): single-round 3-term sums
+# `(a + b + c).round()` get this candidate alongside `sum8`; the scheduler
+# picks per bundle pressure (frees A-unit `addxy` slots).
 [rules.action]
 kind = "map"
-op = "mac" # rD <- rX + W + Z
+op = "add3"
 inputs = [
   { from = "field", name = "X" },
   { from = "field", name = "W" },

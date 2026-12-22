@@ -128,6 +128,7 @@ def _compile_kernel_bundle(
     time_limit_s: float = 5.0,
     mode: str = "auto",
     window_time_s: float | None = None,
+    random_seed: int | None = 101,
 ) -> tuple[dict[str, Any], set[int]]:
     patched = _inject_clobbers(bundle, sub_clobbers)
     sched_blocks = cpsat_sched.schedule_kernel_blocks(
@@ -136,6 +137,7 @@ def _compile_kernel_bundle(
         mode=mode,
         time_limit_s=time_limit_s,
         window_time_s=window_time_s,
+        random_seed=random_seed,
     )
     for raw_blk, sb in zip(patched["blocks"], sched_blocks):
         if raw_blk.get("insts") and sb.get("status") == "INFEASIBLE":
@@ -161,6 +163,7 @@ def link_program(
     verify_disasm: bool = True,
     mode: str = "auto",
     window_time_s: float | None = None,
+    random_seed: int | None = 101,
 ) -> dict[str, Any]:
     """Schedule, emit, place, and relocate a full multi-section `ExportedProgram`."""
     isa_path = RPR_ROOT / "asm" / "isa.json"
@@ -173,14 +176,14 @@ def link_program(
     for sub in _topo_order_subs(prog.get("subs", [])):
         em, clob = _compile_kernel_bundle(
             sub["bundle"], classes, sub_clobbers, time_limit_s=time_limit_s,
-            mode=mode, window_time_s=window_time_s,
+            mode=mode, window_time_s=window_time_s, random_seed=random_seed,
         )
         sub_emitted[sub["name"]] = (sub["placement"], em)
         sub_clobbers[sub["name"]] = clob
 
     main_emitted, _ = _compile_kernel_bundle(
         prog["main"], classes, sub_clobbers, time_limit_s=time_limit_s,
-        mode=mode, window_time_s=window_time_s,
+        mode=mode, window_time_s=window_time_s, random_seed=random_seed,
     )
 
     # 2. Group units into ordered sections + explicit `at_hw` items.
@@ -317,6 +320,7 @@ def main() -> int:
     ap.add_argument("--time-limit", type=float, default=5.0, help="Per-block CP-SAT time limit (s)")
     ap.add_argument("--mode", choices=("auto", "rolling", "list", "cpsat"), default="auto", help="Scheduler mode")
     ap.add_argument("--window-time", type=float, default=None, help="Per-window time limit for rolling mode (s)")
+    ap.add_argument("--seed", type=int, default=101, help="CP-SAT random_seed for rolling/cpsat scheduling (default: 101)")
     ap.add_argument("--out", type=Path, help="Output linked .asm.json path")
     args = ap.parse_args()
 
@@ -327,6 +331,7 @@ def main() -> int:
         time_limit_s=args.time_limit,
         mode=args.mode,
         window_time_s=args.window_time,
+        random_seed=args.seed,
     )
     payload = json.dumps(linked, indent=2)
     if args.out:
