@@ -508,12 +508,28 @@ fn dedup_literal_movs(blk: &mut Block, next_val: &mut u32, next_inst: &mut u32) 
         // new cluster (a fresh literal mov) so the literal register's live
         // range never spans distant code (unbounded sharing inflated peak
         // pressure and made the k1458 window packer INFEASIBLE).
+        // TOTAL-SPAN + BARRIER bound (2026-12-23 k42): a gap-only bound let
+        // the clear-batch zero chain walk 69 BUNDLES (small instruction gaps,
+        // unbounded total span), pinning one of 8 registers across the site
+        // region (measured live avg 4.91 vs stock 4.02). A chain may extend
+        // only while its TOTAL def->use span from the keeper's def stays
+        // within `CHAIN_MAX_SPAN` AND the gap crosses no call barrier.
         const CHAIN_MAX_SPAN: usize = 96;
+        let is_barrier = |i: usize| {
+            matches!(
+                blk.insts[i].op,
+                Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. }
+            )
+        };
         let mut head = 0usize; // index of the current chain's keeper group
         for gi in 1..groups.len() {
             let prev_last = groups[gi - 1].1.iter().copied().max().unwrap();
             let this_first = groups[gi].1.iter().copied().min().unwrap();
-            if this_first <= prev_last + CHAIN_MAX_SPAN {
+            let keeper_def = groups[head].0;
+            let total_span_ok = this_first <= keeper_def + CHAIN_MAX_SPAN;
+            let crosses_barrier =
+                (prev_last + 1..this_first.min(blk.insts.len())).any(is_barrier);
+            if this_first <= prev_last + CHAIN_MAX_SPAN && total_span_ok && !crosses_barrier {
                 let keeper = blk.insts[groups[head].0].results[0];
                 let dup = blk.insts[groups[gi].0].results[0];
                 for c in groups[gi].1.clone() {
