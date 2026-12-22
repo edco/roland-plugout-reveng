@@ -8,6 +8,13 @@ schema_version = 1
 [[rules]]
 family = "alu_a"
 mnemonic = "add3"
+# DSP5 silicon law (2026-12-22, k42 Tier-2a cert): the add-unit 3-input form
+# does NOT match the single-round `(a+b+c).round()` model (bit-exact diff at
+# 0x2590 when CP-SAT covered a 3-input node with it; 14/16 `sum8`-covered
+# sites matched). 3-input single-round IR nodes must use `sum8`.
+# This mnemonic must NEVER appear in emitted code; `emit_asm.py` enforces
+# that as a hard link-time guard (keeping it emittable-as-candidate is
+# load-bearing for sec0 packing: policy lift_only costs +50 sec0 bundles).
 [rules.action]
 kind = "map"
 op = "add3"

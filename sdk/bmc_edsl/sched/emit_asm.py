@@ -539,6 +539,15 @@ def emit_kernel(
             res = assembler.assemble(patched)
             if not res.ok:
                 raise RuntimeError(f"final assembly failed:\n{patched}\nerrors: {res.errors}")
+            for unit in patched.split("|"):
+                unit = unit.strip()
+                if unit and unit.split(maxsplit=1)[0] == "add3":
+                    raise RuntimeError(
+                        "silicon law (DSP5 2026-12-22, k42 Tier-2a cert): the add-unit "
+                        f"3-input `add3` is NOT the single-round (a+b+c).round() the eDSL "
+                        "models (bit-exact diff at 0x2590); 3-input single-round nodes "
+                        f"must use `sum8`. Offending bundle: {patched!r}"
+                    )
             final_lines.append(patched)
             final_words.extend(res.words)
             if delay_nop:
