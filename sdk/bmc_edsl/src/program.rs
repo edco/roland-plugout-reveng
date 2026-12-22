@@ -455,7 +455,7 @@ fn ensure_sub_returns(kernel: &mut Kernel) {
         if !matches!(blk.term, crate::ir::Terminator::Return) {
             continue;
         }
-        let already_exits = blk.insts.last().map_or(false, |inst| {
+        let already_exits = blk.insts.iter().any(|inst| {
             inst.pred.is_none() && matches!(inst.op, Op::Ret { .. } | Op::TailCall { .. })
         });
         if !already_exits {

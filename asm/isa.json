@@ -8271,6 +8271,12 @@
             {
               "kind": "measured",
               "tag": "measured 2026-10-20 (re/review_probes.py): bit 9 clear, op2 = 0: op1 6/7 no products, op1 4 keeps the products"
+            },
+            {
+              "kind": "measured",
+              "tool": "mc-1r1/tools/probe_mac_pair.py",
+              "date": "2026-12-23",
+              "tag": "2026-12-23 probe_mac_pair: binding rD=rX+W+Z bit-exact on generic sentinels; PAIR co-issue OK (classes 0x080 and 0x478 MMTTTNNRR with 3 transfers; both ops exact); triple impossible (no MMM class: 2-M-slot layout cap = P6 budget). Companion mac_p1p2 (coefreg=1) MEASURED as rX*Y + W + rC*Z (2 products): pair over-budget DROPS BOTH OPS (bundle kill)"
             }
           ]
         },

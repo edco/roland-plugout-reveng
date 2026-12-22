@@ -28,6 +28,13 @@ pub struct BlockProblemJson {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forbidden_regs: Vec<u8>,
     pub stock_cycles: Option<u32>,
+    /// True when the block's IR schedules real ops in the bundle IMMEDIATELY
+    /// after a `jmp_abs`/`ret` control bundle (delay-slot fill, hardware law:
+    /// the bundle after a taken jump/ret executes before the transfer).
+    /// `emit_asm` then suppresses the synthesized delay-slot NOP for such
+    /// blocks; only kernels that place ops after a control op opt in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill_delay_slots: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -333,6 +340,16 @@ pub fn export_kernel_bundle(
         // 1b. Sink unmodified LoadDirects right before their first consumer to cut register pressure.
         sink_readonly_loads(&mut work.blocks[bi], &live_out);
 
+        // 1c. Stock literal law: ONE register per literal per consumer cluster
+        // (stock:42 carries 41 literal movs; k42's IR re-spells each literal
+        // at every use site -> 180 `mov` A-slot loads).
+        dedup_literal_movs(&mut work.blocks[bi], &mut next_val, &mut next_inst);
+
+        // 1d. Fuse single-use literal `Op::Mov(Imm | Poked)` producers into a
+        // consumer operand slot (immediates occupy bundle body words, not an
+        // A slot; only consumers with ISA `immediate: true` slots fuse).
+        inline_single_use_imms(&mut work.blocks[bi], &work.poked_imms, &rules, cfg);
+
         // 2. Pre-scheduling register-pressure pass (Stage A remat + Stage B Belady spill).
         let report = reduce_register_pressure(
             &mut work.blocks[bi],
@@ -383,6 +400,326 @@ fn max_inst_id(kernel: &Kernel) -> u32 {
         .map(|i| i.id.0)
         .max()
         .unwrap_or(0)
+}
+
+/// Merge duplicate literal loads per consumer cluster (stock: the tap-ring
+/// clear sites consume ONE shared zero register for every `stb2_8c`; k42's
+/// IR re-spells the literal at each use site -> 180 `mov` A-slot loads vs
+/// stock's 41). Per literal (`Imm` word+width, `Poked` id): each producer
+/// serves the consumers up to the next producer, and a run of producers
+/// whose consumers chain collapses to ONE producer register for the run
+/// (dropping the rest). Consumers before the first producer get a fresh
+/// re-materialization at the cluster head, so live ranges stay
+/// cluster-local (global sharing blows the 8-register budget). The
+/// single-use producers left per cluster then fuse into immediate slots
+/// via `inline_single_use_imms`.
+fn dedup_literal_movs(blk: &mut Block, next_val: &mut u32, next_inst: &mut u32) {
+    let literal_producer = |inst: &Inst| -> Option<(u8, u32, u8)> {
+        match &inst.op {
+            Op::Mov(Operand::Imm(word, width))
+                if inst.results.len() == 1 && inst.pred.is_none() =>
+            {
+                Some((0, word.0, width.bits() as u8))
+            }
+            Op::Mov(Operand::Poked(pid)) if inst.results.len() == 1 && inst.pred.is_none() => {
+                Some((1, pid.0, 0))
+            }
+            _ => None,
+        }
+    };
+
+    let mut prods: BTreeMap<(u8, u32, u8), Vec<usize>> = BTreeMap::new();
+    let mut val_key: BTreeMap<ValueId, (u8, u32, u8)> = BTreeMap::new();
+    for (i, inst) in blk.insts.iter().enumerate() {
+        if let Some(k) = literal_producer(inst) {
+            prods.entry(k).or_default().push(i);
+            val_key.insert(inst.results[0], k);
+        }
+    }
+    let mut cons: BTreeMap<(u8, u32, u8), Vec<usize>> = BTreeMap::new();
+    for (i, inst) in blk.insts.iter().enumerate() {
+        inst.op.visit_inputs(|o| {
+            if let Some(v) = o.value_id() {
+                if let Some(&k) = val_key.get(&v) {
+                    cons.entry(k).or_default().push(i);
+                }
+            }
+        });
+    }
+
+    let mut drop: BTreeSet<usize> = BTreeSet::new();
+    let mut inserts: Vec<(usize, Inst)> = Vec::new();
+    let mut reroute: Vec<(usize, ValueId, ValueId)> = Vec::new();
+
+    for (key, plist) in prods {
+        let clist = cons.get(&key).cloned().unwrap_or_default();
+        if clist.is_empty() {
+            for &p in plist.iter().skip(1) {
+                drop.insert(p);
+            }
+            continue;
+        }
+        let mut ci = 0usize;
+        // Head cluster: consumers before the first producer (SSA: they read
+        // the first producer's value) -> re-materialize at the cluster head.
+        let mut head: Vec<usize> = Vec::new();
+        while ci < clist.len() && clist[ci] < plist[0] {
+            head.push(clist[ci]);
+            ci += 1;
+        }
+        if !head.is_empty() {
+            let fresh_v = ValueId(*next_val);
+            let fresh_i = InstId(*next_inst);
+            *next_val += 1;
+            *next_inst += 1;
+            inserts.push((
+                head[0],
+                Inst {
+                    id: fresh_i,
+                    results: vec![fresh_v],
+                    pred: None,
+                    op: blk.insts[plist[0]].op.clone(),
+                    origin: blk.insts[head[0]].origin,
+                },
+            ));
+            let keeper = blk.insts[plist[0]].results[0];
+            for &c in &head {
+                reroute.push((c, keeper, fresh_v));
+            }
+        }
+        // One group per producer: the consumers in its span.
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (pi, &p) in plist.iter().enumerate() {
+            let bound = plist.get(pi + 1).copied().unwrap_or(usize::MAX);
+            let mut cluster: Vec<usize> = Vec::new();
+            while ci < clist.len() && clist[ci] < bound {
+                cluster.push(clist[ci]);
+                ci += 1;
+            }
+            if !cluster.is_empty() {
+                groups.push((p, cluster));
+            } else if plist.len() > 1 {
+                drop.insert(p);
+            }
+        }
+        // Chain adjacent groups with a SPAN BOUND: a producer serves the
+        // following groups' consumers only while the consumer gap stays
+        // within `CHAIN_MAX_SPAN` instruction slots; a wider gap starts a
+        // new cluster (a fresh literal mov) so the literal register's live
+        // range never spans distant code (unbounded sharing inflated peak
+        // pressure and made the k1458 window packer INFEASIBLE).
+        const CHAIN_MAX_SPAN: usize = 96;
+        let mut head = 0usize; // index of the current chain's keeper group
+        for gi in 1..groups.len() {
+            let prev_last = groups[gi - 1].1.iter().copied().max().unwrap();
+            let this_first = groups[gi].1.iter().copied().min().unwrap();
+            if this_first <= prev_last + CHAIN_MAX_SPAN {
+                let keeper = blk.insts[groups[head].0].results[0];
+                let dup = blk.insts[groups[gi].0].results[0];
+                for c in groups[gi].1.clone() {
+                    reroute.push((c, dup, keeper));
+                }
+                drop.insert(groups[gi].0);
+            } else {
+                head = gi;
+            }
+        }
+    }
+
+    if drop.is_empty() && inserts.is_empty() && reroute.is_empty() {
+        return;
+    }
+    for (c, from, to) in &reroute {
+        rewrite_inst_val(&mut blk.insts[*c], from.0, to.0);
+    }
+    let mut all: Vec<Inst> = std::mem::take(&mut blk.insts);
+    for i in drop.iter().rev() {
+        if *i < all.len() {
+            all.remove(*i);
+        }
+    }
+    for (pos, inst) in inserts.iter().rev() {
+        all.insert((*pos).min(all.len()), inst.clone());
+    }
+    blk.insts = all;
+}
+
+/// Ops whose operand slots have ISA `immediate: true` fields (the per-slot
+/// candidate probe in `inline_single_use_imms` is the hard gate). Stores are
+/// register-only on silicon (`st`/`stf`/`stb2_8c` write `mem <- rR`).
+fn imm_fusable_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Mul(..)
+            | Op::Mad { .. }
+            | Op::Mac { .. }
+            | Op::Add(..)
+            | Op::Sub(..)
+            | Op::Min(..)
+            | Op::Max(..)
+            | Op::Abs(..)
+            | Op::AbsAdd(..)
+            | Op::MaxAbs(..)
+            | Op::SubAbs { .. }
+            | Op::Cmp(..)
+    )
+}
+
+/// Replace the `k`-th operand slot that reads `target` with the literal
+/// `src` (commutative ops: the register keeps the reg-only slot, so callers
+/// probe every slot). `NegVal` slots are left alone (no negated immediates).
+fn fuse_operand_slot(op: &mut Op, target: ValueId, src: Operand, k: usize) -> bool {
+    let mut seen = 0usize;
+    let mut hit = |o: &mut Operand| -> bool {
+        if o.value_id() == Some(target) && !matches!(o, Operand::NegVal(_)) {
+            if seen == k {
+                *o = src;
+                return true;
+            }
+            seen += 1;
+        }
+        false
+    };
+    match op {
+        Op::Mul(a, b) | Op::Add(a, b) | Op::Sub(a, b) | Op::Min(a, b) | Op::Max(a, b) => {
+            if hit(a) {
+                return true;
+            }
+            hit(b)
+        }
+        Op::Abs(a) => hit(a),
+        Op::AbsAdd(_a, b) | Op::MaxAbs(_a, b) => hit(b),
+        Op::SubAbs { y, .. } => hit(y),
+        Op::Cmp(_x, y) => hit(y),
+        Op::Mad { mul_a, mul_b, addend, .. } => {
+            if hit(mul_a) {
+                return true;
+            }
+            if hit(mul_b) {
+                return true;
+            }
+            hit(addend)
+        }
+        Op::Mac { p1, w, p2, .. } => {
+            if let Some(t) = p1 {
+                match t {
+                    MacTerm::Single(a) => {
+                        if hit(a) {
+                            return true;
+                        }
+                    }
+                    MacTerm::Product(a, b) => {
+                        if hit(a) {
+                            return true;
+                        }
+                        if hit(b) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if let Some(wv) = w {
+                if hit(wv) {
+                    return true;
+                }
+            }
+            if let Some(t) = p2 {
+                match t {
+                    MacTerm::Single(a) => {
+                        if hit(a) {
+                            return true;
+                        }
+                    }
+                    MacTerm::Product(a, b) => {
+                        if hit(a) {
+                            return true;
+                        }
+                        if hit(b) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Fuse a literal producer `Op::Mov(Imm | Poked)` whose result is consumed
+/// exactly once in the block into that consumer's operand slot: the literal
+/// occupies bundle body words, not an A slot, and the mov disappears. Each
+/// fusion is accepted only when the mutated consumer still enumerates at
+/// least one ISA candidate, so consumers without immediate slots keep the
+/// explicit `mov`.
+fn inline_single_use_imms(
+    blk: &mut Block,
+    poked_imms: &[PokedDecl],
+    rules: &EmittableRules<'_>,
+    cfg: &ExportConfig,
+) {
+    let mut uses: BTreeMap<ValueId, usize> = BTreeMap::new();
+    for inst in &blk.insts {
+        inst.op.visit_inputs(|o| {
+            if let Some(v) = o.value_id() {
+                *uses.entry(v).or_insert(0) += 1;
+            }
+        });
+    }
+
+    let mut out: Vec<Inst> = Vec::with_capacity(blk.insts.len());
+    for idx in 0..blk.insts.len() {
+        let src = match &blk.insts[idx].op {
+            Op::Mov(op0)
+                if matches!(op0, Operand::Imm(..) | Operand::Poked(..))
+                    && blk.insts[idx].results.len() == 1 =>
+            {
+                Some(*op0)
+            }
+            _ => None,
+        };
+        let Some(src) = src else {
+            out.push(blk.insts[idx].clone());
+            continue;
+        };
+        let res = blk.insts[idx].results[0];
+        if uses.get(&res).copied().unwrap_or(0) != 1 {
+            out.push(blk.insts[idx].clone());
+            continue;
+        }
+        // The consumer must come after the producer (value ordering).
+        let mut fused_ok = false;
+        for j in (idx + 1)..blk.insts.len() {
+            if !imm_fusable_op(&blk.insts[j].op) {
+                continue;
+            }
+            let mut ok = false;
+            for k in 0.. {
+                let mut consumer = blk.insts[j].clone();
+                if !fuse_operand_slot(&mut consumer.op, res, src, k) {
+                    break;
+                }
+                if enumerate_candidates(blk.id, &consumer, poked_imms, rules, cfg)
+                    .map(|c| !c.is_empty())
+                    .unwrap_or(false)
+                {
+                    blk.insts[j] = consumer;
+                    ok = true;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            *uses.get_mut(&res).unwrap() -= 1;
+            fused_ok = true;
+            break;
+        }
+        if !fused_ok {
+            out.push(blk.insts[idx].clone());
+        }
+    }
+    blk.insts = out;
 }
 
 fn legalize_unmatched_macs(
@@ -731,8 +1068,23 @@ fn export_single_block(
             }
             _ => (None, false),
         };
+        // Multiplier-unit cost = number of PRODUCTS (probe P6: the 2
+        // multiplier units are a shared per-bundle budget). A fused `Mac`
+        // node computes `p1 (+ w) (+ p2)` on ONE multiplier: a
+        // `MacTerm::Single` is the accumulate ADD, `Product` is the
+        // multiply. Stock evidence: 161 measured class-0x478
+        // (`MMTTTNNRR`) bundles ship PAIRS of `mac_p1p2c0`/`mac_p1`
+        // (1 product each) + 3 transfers, i.e. sum(products)=2, legal
+        // under the same P6 budget.
+        let term_products = |t: &Option<MacTerm>| -> u8 {
+            matches!(t, Some(MacTerm::Product(..))) as u8
+        };
         let mul_units = match &inst.op {
-            Op::Mac { p1, p2, .. } => (p1.is_some() as u8) + (p2.is_some() as u8),
+            Op::Mac { p1, w, p2, w_mul_c, .. } => {
+                term_products(p1)
+                    + (w.is_some() && *w_mul_c) as u8
+                    + term_products(p2)
+            }
             Op::Mul(..) | Op::Mad { .. } | Op::Ymacd { .. } => 1,
             Op::Newton { .. } | Op::Newton1 { .. } => 2,
             _ => 0,
@@ -845,6 +1197,16 @@ fn export_single_block(
     }
 
     let _ = last_cmp_inst;
+    // Delay-slot fill intent: the kernel schedules ops AFTER an unconditional
+    // `jmp_abs` (TailCall) in program order. Those ops are the hardware delay
+    // slot of the taken jump (executed once per jump). Mark the block so
+    // `emit_asm` keeps the real bundle in the slot instead of a NOP.
+    let fill_delay_slots = blk
+        .insts
+        .iter()
+        .position(|i| i.pred.is_none() && matches!(i.op, Op::TailCall { .. }))
+        .map(|p| p + 1 < blk.insts.len())
+        .unwrap_or(false);
     Ok(BlockProblemJson {
         name: format!("{}_bb{}", kernel_name, blk.id.0),
         num_values,
@@ -855,6 +1217,7 @@ fn export_single_block(
         pinned_regs: pinned_regs.clone(),
         forbidden_regs: forbidden_regs.to_vec(),
         stock_cycles,
+        fill_delay_slots,
     })
 }
 

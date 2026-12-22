@@ -504,10 +504,23 @@ def emit_kernel(
     for b_idx, blk in enumerate(blocks):
         block_start_word[b_idx] = cur_word
         entries = []
-        for bundle in blk["bundles"]:
+        # Delay-slot fill: when the kernel schedules real ops after a control
+        # op, the next REAL bundle IS the delay slot (hardware law: the bundle
+        # after a taken `jmp`/`ret` executes before the transfer), so the
+        # synthesized delay NOP is suppressed.
+        fill_slots = bool(blk.get("fill_delay_slots", False))
+        blk_bundles = blk["bundles"]
+        for bpos, bundle in enumerate(blk_bundles):
             text, pokes, calls, delay_nop = pack_bundle_slots(
                 bundle, inst_meta, table, flag_src_by_dst=flag_src_by_dst
             )
+            if (
+                delay_nop
+                and fill_slots
+                and bpos + 1 < len(blk_bundles)
+                and blk_bundles[bpos + 1]["ops"]
+            ):
+                delay_nop = False
             if text == "__NOP_0001__":
                 entries.append((text, cur_word, pokes, calls, 1, False))
                 cur_word += 1

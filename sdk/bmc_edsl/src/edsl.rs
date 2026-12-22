@@ -1530,6 +1530,16 @@ impl Lowerer {
         if p_idx < prods.len() {
             let (neg, a, b) = prods[p_idx];
             let (oa, ob) = (self.lower_operand(a), self.lower_operand(b));
+
+            // NOTE: a `mac_p1w` Law 17 (`w_mul_c`) fusion of
+            // `a*b + Barrier(a2 + b2)` -- the stock class-0x478 fused shape,
+            // with the unit-factor C register -- was tried for the k42
+            // damping tails and REJECTED: 418/506 sites fell to
+            // legalization splits, the +/-1.0 registers pinned live ranges
+            // (peak 10 -> 13, 90 spill events), and sec0 regressed
+            // 1,643 -> 1,847. Stock's fused 0x478 sites are
+            // accumulator-register dataflow (ldf/stf domain), which the
+            // RAM-cell port cannot mirror.
             let addend = acc.take().or_else(|| {
                 if s_idx < scalars.len() {
                     let (ns, s) = scalars[s_idx];
@@ -1540,14 +1550,14 @@ impl Lowerer {
                     None
                 }
             });
-            let v = match addend {
-                Some(c) => self.emit(None, Op::Mad { mul_a: oa, mul_b: ob, addend: c, sub_prod: neg })[0],
-                None => {
-                    let oa_eff = if neg { self.neg_operand(oa) } else { oa };
-                    self.emit(None, Op::Mul(oa_eff, ob))[0]
-                }
-            };
-            acc = Some(Operand::Val(v));
+            if let Some(c) = addend {
+                acc = Some(Operand::Val(
+                    self.emit(None, Op::Mad { mul_a: oa, mul_b: ob, addend: c, sub_prod: neg })[0],
+                ));
+            } else {
+                let oa_eff = if neg { self.neg_operand(oa) } else { oa };
+                acc = Some(Operand::Val(self.emit(None, Op::Mul(oa_eff, ob))[0]));
+            }
         }
 
         if acc.is_none() && scalars.len() - s_idx == 2 {
@@ -1569,6 +1579,11 @@ impl Lowerer {
         match rem.as_slice() {
             [Operand::Val(v)] => *v,
             [a] => self.emit(None, Op::Mov(*a))[0],
+            // NOTE: a mac-ONE form (`mac_p1w2 rD, rX, r1.0, rW`, stock
+            // class-0x478 shape) was tried for this 2-sum and REJECTED:
+            // k42's sums are fresh lane values, not accumulator registers,
+            // so the unit-factor literal's live range + RMW pinning blew
+            // register pressure (peak 7 -> 11, 70 spills, sec0 +25).
             [a, b] => self.emit(None, Op::Add(*a, *b))[0],
             _ => unreachable!(),
         }

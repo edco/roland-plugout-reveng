@@ -194,6 +194,10 @@ class BlockProblem:
     pinned_regs: dict[int, int] = field(default_factory=dict)
     forbidden_regs: list[int] = field(default_factory=list)
     stock_cycles: int | None = None
+    # Real ops fill the bundle after a control op's delay slot (see
+    # `BlockProblemJson.fill_delay_slots`); passed through to the schedule so
+    # `emit_asm` suppresses the synthesized delay-slot NOP.
+    fill_delay_slots: bool = False
 
 
 def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
@@ -247,6 +251,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
         pinned_regs={int(k): int(v) for k, v in raw.get("pinned_regs", {}).items()},
         forbidden_regs=[int(r) for r in raw.get("forbidden_regs", ())],
         stock_cycles=raw.get("stock_cycles"),
+        fill_delay_slots=bool(raw.get("fill_delay_slots", False)),
     )
 
 
@@ -821,6 +826,8 @@ def _inorder_schedule_block(
 
     # Try bounded-lookahead VLIW packing (pairs stereo A/B lanes) before falling back to tighter bounds.
     for cap, la, bud in (
+        (8, 24, 8),
+        (8, 32, 8),
         (8, 24, 8),
         (8, 16, 8),
         (8, 8, 8),
@@ -1912,6 +1919,7 @@ def schedule_block_rolling(
         "status": "FEASIBLE",
         "cycles": len(cur_bundles),
         "stock_cycles": prob.stock_cycles,
+        "fill_delay_slots": prob.fill_delay_slots,
         "total_words": sum(b["word_len"] for b in cur_bundles),
         "value_regs": cur_regs,
         "bundles": cur_bundles,
@@ -1982,6 +1990,7 @@ def _build_schedule_output(
         "status": status_name,
         "cycles": len(bundles_out),
         "stock_cycles": prob.stock_cycles,
+        "fill_delay_slots": prob.fill_delay_slots,
         "total_words": total_words,
         "value_regs": solved_regs,
         "bundles": bundles_out,
@@ -2003,6 +2012,9 @@ def schedule_block(
     sweep: str = "fwd",
     relax_boundary: bool = True,
     cpsat_small_blocks: bool = False,
+    window_cycles: int = 36,
+    overlap_cycles: int = 18,
+    max_window_ops: int = 55,
 ) -> dict[str, Any]:
     if mode == "list" or not HAS_ORTOOLS:
         return list_schedule_block(prob, classes)
@@ -2019,6 +2031,9 @@ def schedule_block(
             max_passes=max_passes,
             sweep=sweep,
             relax_boundary=relax_boundary,
+            window_cycles=window_cycles,
+            overlap_cycles=overlap_cycles,
+            max_window_ops=max_window_ops,
         )
     # Small block under `rolling` with `cpsat_small_blocks`: full CP-SAT; fall back
     # to a rolling window if a tight model (clobber-injected loops) says INFEASIBLE.
@@ -2042,6 +2057,9 @@ def schedule_block(
                 max_passes=max_passes,
                 sweep=sweep,
                 relax_boundary=relax_boundary,
+                window_cycles=window_cycles,
+                overlap_cycles=overlap_cycles,
+                max_window_ops=max_window_ops,
             )
         return res
     return schedule_block_cpsat(
@@ -2088,6 +2106,9 @@ def main() -> int:
     ap.add_argument("--time-limit", type=float, default=10.0, help="CP-SAT timeout in seconds")
     ap.add_argument("--window-time", type=float, default=None, help="Per-window timeout in seconds for Tier 3 rolling CP-SAT (default: min(3.0, --time-limit))")
     ap.add_argument("--passes", type=int, default=1, help="Max rolling passes for Tier 3 (stops early if no improvement)")
+    ap.add_argument("--window-cycles", type=int, default=36, help="Rolling window size in bundles/cycles (Tier 3)")
+    ap.add_argument("--overlap-cycles", type=int, default=18, help="Rolling window overlap in bundles/cycles (Tier 3)")
+    ap.add_argument("--max-window-ops", type=int, default=55, help="Rolling window op cap (Tier 3)")
     ap.add_argument("--sweep", choices=("fwd", "rev", "alt", "fwd_shift"), default="fwd", help="Sweep direction pattern for Tier 3 rolling passes")
     ap.add_argument("--no-relax-boundary", action="store_true", help="Hard-pin all window live_in/live_out registers instead of relaxing non-spanning boundaries")
     ap.add_argument("--workers", type=int, default=None, help="CP-SAT parallel search workers (default: cpu_count - 2 if >= 4, else OR-Tools default)")
@@ -2114,6 +2135,9 @@ def main() -> int:
             max_passes=args.passes,
             sweep=args.sweep,
             relax_boundary=not args.no_relax_boundary,
+            window_cycles=args.window_cycles,
+            overlap_cycles=args.overlap_cycles,
+            max_window_ops=args.max_window_ops,
         )
         ok = all(r["status"] in ("OPTIMAL", "FEASIBLE") for r in results)
         payload = json.dumps({"name": raw.get("name", ""), "blocks": results}, indent=2)
@@ -2132,6 +2156,9 @@ def main() -> int:
             max_passes=args.passes,
             sweep=args.sweep,
             relax_boundary=not args.no_relax_boundary,
+            window_cycles=args.window_cycles,
+            overlap_cycles=args.overlap_cycles,
+            max_window_ops=args.max_window_ops,
         )
         ok = result["status"] in ("OPTIMAL", "FEASIBLE")
         payload = json.dumps(result, indent=2)
