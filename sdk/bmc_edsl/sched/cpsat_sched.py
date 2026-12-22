@@ -1247,11 +1247,12 @@ def schedule_block_cpsat(
         (i, inst.mul_units) for i, inst in enumerate(prob.insts) if inst.mul_units > 0
     ]
 
-    # Tier 2b-B CCTT pair law: the stock pair bundle (`store_indexed_pair`: 2 conds +
-    # 2 indexed stores, class 0x3b0 `7605 1030 0e21 f8c0 f8c0`) is silicon-certified
-    # ONLY in the exact 4-unit shape; the conds' slot-skip indices address the store
-    # slots, which shift if a 5th unit co-issues (0x708 pair+hset mis-skips `hset`).
-    # A pair `cond` unit therefore locks its bundle to at most 4 executing ops.
+    # Slot-skip `cond` law: `cond cc, skip_true, skip_false` unit words skip SLOT
+    # INDICES, which shift when extra ops co-issue (0x708 pair+hset mis-skips
+    # `hset`; k42 cert 2026-12-22: packing `stb2_8c` into a 7-unit stock cond
+    # bundle made the cond skip the STORE -> 6 of 130 delay-clear words never
+    # written). Every stock cond bundle has exactly <= 4 executing units, so any
+    # bundle containing a `cond` candidate locks to at most 4 executing ops.
     cond_pair_cands: list[tuple[int, int]] = [
         (i, k)
         for i, inst in enumerate(prob.insts)

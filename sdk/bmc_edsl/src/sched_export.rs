@@ -178,6 +178,22 @@ pub struct ExportConfig {
     /// 0x3b0 bundle `cond 8,3,0 | cond 7,2,1 | stb2_8c r7,0 | stb2_8c r7,0` (slot-skip
     /// conds); pairing is only safe with those conds emitted in the same bundle.
     pub pair_indexed_stores: bool,
+    /// Lane-split Bank-2 dependency tracking: indexed (`stb2_8c`/`ldb2`) accesses
+    /// address the 4,096-word IDM window (raw `0..4095`, hreg mod 4,096 — probe
+    /// `tools/probe_clear_piggyback.py`, 2026-12-22), which is DISJOINT from the
+    /// Bank-2 direct address space (raw `0x2000..0x27FF`). Without the split,
+    /// every direct Bank-2 `ld/st` serializes against every indexed store,
+    /// preventing the scheduler from packing inline delay-clear stores into
+    /// free T slots. Register-indirect accesses keep full cross-lane edges
+    /// (they can address RAM and the IDM window).
+    pub idm_lane_split: bool,
+    /// With `idm_lane_split`: `Call`/`Opaque` barriers skip the IDM lane
+    /// (no edges from/into `idm_write`/`idm_reads`). Safety: callees are
+    /// program-RAM code and cannot address the hardware IDM window; only
+    /// indexed `stb2`/`ldb2` ops touch it, so inline delay-clear stores may
+    /// float across call sites into free T slots anywhere in the sample
+    /// frame. The hardware tap port (`TapRequest`) keeps its IDM edges.
+    pub idm_cross_barrier: bool,
 }
 
 impl Default for ExportConfig {
@@ -192,6 +208,8 @@ impl Default for ExportConfig {
             scratch_pool: Vec::new(),
             legalize_unmatched_mac: true,
             pair_indexed_stores: false,
+            idm_lane_split: false,
+            idm_cross_barrier: false,
         }
     }
 }
@@ -1589,6 +1607,10 @@ struct BankTracker {
     /// Unknown-offset accesses (indexed, reg-indirect, tapreq on Bank 2).
     wild_write: Option<(u32, u32)>,
     wild_reads: Vec<u32>,
+    /// IDM lane (`ExportConfig::idm_lane_split`, Bank 2 only): indexed/tapreq
+    /// accesses into the 4,096-word IDM window, disjoint from direct addresses.
+    idm_write: Option<(u32, u32)>,
+    idm_reads: Vec<u32>,
 }
 
 fn build_dep_edges(
@@ -1710,9 +1732,17 @@ fn build_dep_edges(
                     hreg_reads[hreg.index()].push(id);
                 }
                 let bt = &mut banks[bank.index()];
-                for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
-                if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
-                bt.wild_reads.push(id);
+                if cfg.idm_lane_split && bank.index() == 2 {
+                    // IDM lane: indexed reads alias prior indexed/tapreq/indirect
+                    // writes, not direct-address RAM stores.
+                    if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
+                    if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
+                    bt.idm_reads.push(id);
+                } else {
+                    for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                    if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
+                    bt.wild_reads.push(id);
+                }
             }
             Op::StoreIndexed { bank, hreg, post_inc, .. } => {
                 // In a pair, the partner is the immediate predecessor and its hreg/bank
@@ -1732,18 +1762,37 @@ fn build_dep_edges(
                     hreg_reads[hreg.index()].push(id);
                 }
                 let bt = &mut banks[bank.index()];
-                for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
-                if let Some((w, lat)) = bt.wild_write {
-                    if w != pid {
-                        add_edge(w, id, lat, None);
+                if cfg.idm_lane_split && bank.index() == 2 {
+                    // IDM lane: serialize against prior indexed/tapreq/indirect
+                    // writes and pending indirect reads only; direct RAM traffic
+                    // (raw >= 0x2000) cannot alias the IDM window (raw 0..4095).
+                    if let Some((w, lat)) = bt.idm_write {
+                        if w != pid {
+                            add_edge(w, id, lat, None);
+                        }
                     }
+                    if let Some((w, lat)) = bt.wild_write {
+                        if w != pid {
+                            add_edge(w, id, lat, None);
+                        }
+                    }
+                    for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
+                    for r in bt.idm_reads.drain(..) { add_edge(r, id, 1, None); }
+                    bt.idm_write = Some((id, 1));
+                } else {
+                    for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                    if let Some((w, lat)) = bt.wild_write {
+                        if w != pid {
+                            add_edge(w, id, lat, None);
+                        }
+                    }
+                    for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
+                    for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
+                    bt.direct_write.clear();
+                    bt.direct_reads.clear();
+                    bt.wild_reads.clear();
+                    bt.wild_write = Some((id, 1));
                 }
-                for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
-                for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
-                bt.direct_write.clear();
-                bt.direct_reads.clear();
-                bt.wild_reads.clear();
-                bt.wild_write = Some((id, 1));
                 if pair_prev.is_some() {
                     add_edge(pid, id, 0, Some(0));
                 }
@@ -1751,18 +1800,22 @@ fn build_dep_edges(
             Op::LoadRegIndirect { bank, .. } => {
                 let bt = &mut banks[bank.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
                 bt.wild_reads.push(id);
             }
             Op::StoreRegIndirect { bank, .. } => {
                 let bt = &mut banks[bank.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
                 for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
                 for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
                 bt.direct_write.clear();
                 bt.direct_reads.clear();
                 bt.wild_reads.clear();
+                // An indirect write can land in the IDM window: cross-lane.
+                bt.idm_write = Some((id, 1));
                 bt.wild_write = Some((id, 1));
             }
             Op::AddH { hreg, .. } | Op::AddHMod512 { hreg, .. } => {
@@ -1781,12 +1834,16 @@ fn build_dep_edges(
                 hreg_reads[hi].push(id);
                 let bt = &mut banks[MemBank::Bank2.index()];
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
                 for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
                 for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
+                for r in bt.idm_reads.drain(..) { add_edge(r, id, 1, None); }
                 bt.direct_write.clear();
                 bt.direct_reads.clear();
                 bt.wild_reads.clear();
+                // The tap port reads/writes the IDM window (lane) + conservatively RAM.
+                bt.idm_write = Some((id, cfg.tap_latency.max(1)));
                 bt.wild_write = Some((id, cfg.tap_latency.max(1)));
             }
             Op::Dsp6EnvWrite { .. } => {
@@ -1825,13 +1882,23 @@ fn build_dep_edges(
             | Op::Opaque { .. } => {
                 // Full barrier against all prior tracked state.
                 for bt in &mut banks {
+                    let idm_pass = cfg.idm_lane_split && cfg.idm_cross_barrier;
                     for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
+                    if !idm_pass {
+                        if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
+                    }
                     if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
                     for rs in bt.direct_reads.values() { for &r in rs { add_edge(r, id, 1, None); } }
                     for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
+                    if !idm_pass {
+                        for r in bt.idm_reads.drain(..) { add_edge(r, id, 1, None); }
+                    }
                     bt.direct_write.clear();
                     bt.direct_reads.clear();
                     bt.wild_reads.clear();
+                    if !idm_pass {
+                        bt.idm_write = Some((id, 1));
+                    }
                     bt.wild_write = Some((id, 1));
                 }
                 for hi in 0..4 {

@@ -747,3 +747,91 @@ fn mac_legalize_natural_vs_strict_mode() {
         .expect_err("strict mode must reject unmatched fused Mac");
     assert!(matches!(err, ExportError::NoLegalCandidates { .. }), "got {err:?}");
 }
+
+#[test]
+fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
+    // Phase 1 (inline delay clear): the IDM window (indexed `[h4]`, raw 0..4095,
+    // probe `tools/probe_clear_piggyback.py`) is disjoint from Bank-2 DIRECT RAM
+    // (raw 0x2000..0x27FF), so with `idm_lane_split` the direct<->indexed dep
+    // edges must vanish while the indexed serial chain (1 word/bundle law) stays.
+    let kernel = build_kernel("idm_lane", |k| {
+        // Bank-2 DIRECT flat addresses (`raw >> 13 == 2`): disjoint from the
+        // indexed IDM window (raw 0..4095), same bank tracker.
+        let v = k.slot(0x4119).get(); // direct Bank-2 read BEFORE the stores
+        k.slot(0x411a).set(v); // direct Bank-2 write BEFORE the stores
+        k.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(1));
+        k.store_indexed_post_inc(MemBank::Bank2, HReg::H4, 0, v);
+        k.store_indexed_post_inc(MemBank::Bank2, HReg::H4, 0, v);
+        let w = k.slot(0x411b).get(); // direct Bank-2 read AFTER the stores
+        k.slot(0x411c).set(w + v); // direct Bank-2 write AFTER the stores
+    });
+    let (_, isa, bridge, validated) = load_isa_and_bridge();
+
+    let export = |split: bool| {
+        let cfg = bmc_edsl::sched_export::ExportConfig {
+            idm_lane_split: split,
+            ..bmc_edsl::sched_export::ExportConfig::default()
+        };
+        bmc_edsl::sched_export::export_kernel_bundle(
+            &kernel, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
+        )
+        .expect("idm lane kernel must export")
+    };
+
+    let exported = export(true);
+    let blk = &exported.blocks[0];
+    let b2idx: Vec<u32> = blk
+        .insts
+        .iter()
+        .filter(|i| {
+            i.mem_bank == Some(2)
+                && i.mem_is_write
+                && i.candidates.iter().any(|c| c.mnemonic == "stb2_8c")
+        })
+        .map(|i| i.inst_id)
+        .collect();
+    assert_eq!(b2idx.len(), 2, "two indexed Bank-2 stores expected");
+    let (idx1, idx2) = (b2idx[0], b2idx[1]);
+    // Direct Bank-2 ld/st lower to plain `ld`/`st` candidates.
+    let direct: Vec<u32> = blk
+        .insts
+        .iter()
+        .filter(|i| {
+            i.mem_bank == Some(2)
+                && i.candidates.len() == 1
+                && matches!(i.candidates[0].mnemonic.as_str(), "ld" | "st")
+        })
+        .map(|i| i.inst_id)
+        .collect();
+    assert_eq!(direct.len(), 4, "4 direct Bank-2 ld/st ops expected");
+
+    let cross: Vec<(u32, u32)> = blk
+        .deps
+        .iter()
+        .filter(|d| {
+            (d.src_inst == idx1 || d.src_inst == idx2 || d.dst_inst == idx1 || d.dst_inst == idx2)
+                && (direct.contains(&d.src_inst) || direct.contains(&d.dst_inst))
+        })
+        .map(|d| (d.src_inst, d.dst_inst))
+        .collect();
+    assert!(cross.is_empty(), "idm_lane_split must drop direct<->indexed edges, got {cross:?}");
+
+    assert!(
+        blk.deps.iter().any(|d| d.src_inst == idx1 && d.dst_inst == idx2 && d.min_delta >= 1),
+        "indexed store serial chain (1 write/bundle) must survive the split"
+    );
+
+    // Control: with the split OFF the conservative cross-lane edges exist.
+    let off = export(false);
+    let blk_off = &off.blocks[0];
+    assert!(
+        blk_off.deps.iter().any(|d| (d.src_inst == idx1 || d.src_inst == idx2)
+            && direct.contains(&d.dst_inst)),
+        "default config must keep indexed-store -> later direct-access edges"
+    );
+    assert!(
+        blk_off.deps.iter().any(|d| direct.contains(&d.src_inst)
+            && (d.dst_inst == idx1 || d.dst_inst == idx2)),
+        "default config must keep earlier direct-access -> indexed-store edges"
+    );
+}
