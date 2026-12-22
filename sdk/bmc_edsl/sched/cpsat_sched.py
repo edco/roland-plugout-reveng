@@ -524,6 +524,7 @@ def list_schedule_block(
             unit_counts = [0, 0, 0, 0, 0]
             n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = 0
             n_non_r_mac_c = 0
+            n_stb2_8a = n_stb2_8c = 0
             cc_true: dict[int, int] = defaultdict(int)
             cc_false: dict[int, int] = defaultdict(int)
             bank_ports: dict[tuple[int, bool], int] = defaultdict(int)
@@ -538,6 +539,12 @@ def list_schedule_block(
                     n_hset += 1
                 if cand.mnemonic == "setflags":
                     n_setflags += 1
+                # Indexed-store mix law (probe_stb2_8a 2026-12-23): an
+                # `stb2_8a | stb2_8c` pair in one bundle DROPS the 8a.
+                if cand.mnemonic == "stb2_8a":
+                    n_stb2_8a += 1
+                if cand.mnemonic == "stb2_8c":
+                    n_stb2_8c += 1
                 if cand.unit in UNITS:
                     unit_counts[UNITS.index(cand.unit)] += (
                         _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -569,7 +576,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -748,6 +755,7 @@ def _inorder_schedule_block(
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
                 n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = n_setflags = 0
+                n_stb2_8a = n_stb2_8c = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
                 bank_ports: dict[tuple[int, bool], int] = defaultdict(int)
@@ -761,6 +769,11 @@ def _inorder_schedule_block(
                         n_hset += 1
                     if cand.mnemonic == "setflags":
                         n_setflags += 1
+                    # Indexed-store mix law (probe_stb2_8a 2026-12-23).
+                    if cand.mnemonic == "stb2_8a":
+                        n_stb2_8a += 1
+                    if cand.mnemonic == "stb2_8c":
+                        n_stb2_8c += 1
                     if cand.unit in UNITS:
                         unit_counts[UNITS.index(cand.unit)] += (
                             _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -791,7 +804,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(

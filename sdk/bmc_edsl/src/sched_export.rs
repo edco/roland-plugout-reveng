@@ -1974,6 +1974,13 @@ struct BankTracker {
     /// accesses into the 4,096-word IDM window, disjoint from direct addresses.
     idm_write: Option<(u32, u32)>,
     idm_reads: Vec<u32>,
+    /// Statically addressed `stb2_8a` stores (`SetHReg` imm base + `Y`):
+    /// (IDM cell, inst). Same-cell writes order; DISJOINT cells are
+    /// independent (probe_stb2_8a 2026-12-23: exact one word at [h6+Y],
+    /// pairs write both words). Indexed reads and wild writes serialize
+    /// after all static writes.
+    idm_static_cells: Vec<(i64, u32)>,
+    idm_static_writes: Vec<u32>,
 }
 
 fn build_dep_edges(
@@ -1990,6 +1997,10 @@ fn build_dep_edges(
 
     let mut banks: [BankTracker; 8] = core::array::from_fn(|_| BankTracker::default());
     let mut hreg_write: [Option<u32>; 4] = [None; 4];
+    // Static IDM base per h-register: `SetHReg` from an exact immediate whose
+    // value*16384 is a whole word index (e.g. `imm24(0.25)` -> word 4096),
+    // enabling address-precise `stb2_8a` deps (base + Y).
+    let mut hreg_static_base: [Option<i64>; 4] = [None; 4];
     let mut hreg_reads: [Vec<u32>; 4] = core::array::from_fn(|_| Vec::new());
     let mut flag_write: [Option<u32>; 5] = [None; 5];
     let mut flag_reads: [Vec<u32>; 5] = core::array::from_fn(|_| Vec::new());
@@ -2100,6 +2111,7 @@ fn build_dep_edges(
                     // writes, not direct-address RAM stores.
                     if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                     if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
+                    for &w in &bt.idm_static_writes { add_edge(w, id, 1, None); }
                     bt.idm_reads.push(id);
                 } else {
                     for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
@@ -2107,7 +2119,7 @@ fn build_dep_edges(
                     bt.wild_reads.push(id);
                 }
             }
-            Op::StoreIndexed { bank, hreg, post_inc, .. } => {
+            Op::StoreIndexed { bank, hreg, offset, post_inc, .. } => {
                 // In a pair, the partner is the immediate predecessor and its hreg/bank
                 // chain edges are replaced by the exact-delta-0 same-bundle edge
                 // (hardware unit-increment gives consecutive addresses in-bundle).
@@ -2126,9 +2138,49 @@ fn build_dep_edges(
                 }
                 let bt = &mut banks[bank.index()];
                 if cfg.idm_lane_split && bank.index() == 2 {
+                    // Address-precise lane for statically addressed `stb2_8a`
+                    // stores (non-chained, base from a `SetHReg` imm, Y < 16):
+                    // each writes EXACTLY ONE word at base+Y (probe_stb2_8a),
+                    // so stores to disjoint cells are INDEPENDENT (the win:
+                    // cpsat absorbs them into slack T slots); only same-cell
+                    // writes serialize. Dynamic accesses keep the full chain.
+                    let static_cell = if !post_inc && *offset < 16 {
+                        hreg_static_base[hreg.index()].map(|b| b + i64::from(*offset))
+                    } else {
+                        None
+                    };
+                    if let Some(cell) = static_cell {
+                        for &(c, w) in &bt.idm_static_cells {
+                            if c == cell {
+                                add_edge(w, id, 1, None);
+                            }
+                        }
+                        if let Some((w, lat)) = bt.idm_write {
+                            if w != pid {
+                                add_edge(w, id, lat, None);
+                            }
+                        }
+                        if let Some((w, lat)) = bt.wild_write {
+                            if w != pid {
+                                add_edge(w, id, lat, None);
+                            }
+                        }
+                        for &r in &bt.wild_reads { add_edge(r, id, 1, None); }
+                        for r in bt.idm_reads.drain(..) { add_edge(r, id, 1, None); }
+                        bt.idm_static_cells.push((cell, id));
+                        bt.idm_static_writes.push(id);
+                        if pair_prev.is_some() {
+                            add_edge(pid, id, 0, Some(0));
+                        }
+                        // Loop-tail pair bookkeeping for a non-pairable store.
+                        pair_pending = None;
+                        pair_group = None;
+                        continue;
+                    }
                     // IDM lane: serialize against prior indexed/tapreq/indirect
                     // writes and pending indirect reads only; direct RAM traffic
                     // (raw >= 0x2000) cannot alias the IDM window (raw 0..4095).
+                    for &w in &bt.idm_static_writes { add_edge(w, id, 1, None); }
                     if let Some((w, lat)) = bt.idm_write {
                         if w != pid {
                             add_edge(w, id, lat, None);
@@ -2169,6 +2221,7 @@ fn build_dep_edges(
             }
             Op::StoreRegIndirect { bank, .. } => {
                 let bt = &mut banks[bank.index()];
+                for &w in &bt.idm_static_writes { add_edge(w, id, 1, None); }
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }
@@ -2185,17 +2238,25 @@ fn build_dep_edges(
                 if let Some(w) = hreg_write[hreg.index()] { add_edge(w, id, 1, None); }
                 hreg_reads[hreg.index()].push(id);
             }
-            Op::SetHReg { hreg, .. } => {
+            Op::SetHReg { hreg, val } => {
                 let hi = hreg.index();
                 if let Some(w) = hreg_write[hi] { add_edge(w, id, 1, None); }
                 for r in hreg_reads[hi].drain(..) { add_edge(r, id, 1, None); }
                 hreg_write[hi] = Some(id);
+                hreg_static_base[hi] = match val {
+                    Operand::Imm(w, _) => {
+                        let cells = w.to_f64() * 16384.0;
+                        if cells.fract() == 0.0 && cells >= 0.0 { Some(cells as i64) } else { None }
+                    }
+                    _ => None,
+                };
             }
             Op::TapRequest { dest_hreg, .. } => {
                 let hi = dest_hreg.index();
                 if let Some(w) = hreg_write[hi] { add_edge(w, id, 1, None); }
                 hreg_reads[hi].push(id);
                 let bt = &mut banks[MemBank::Bank2.index()];
+                for &w in &bt.idm_static_writes { add_edge(w, id, 1, None); }
                 for &(w, lat) in bt.direct_write.values() { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.idm_write { add_edge(w, id, lat, None); }
                 if let Some((w, lat)) = bt.wild_write { add_edge(w, id, lat, None); }

@@ -1788,6 +1788,13 @@ bank = 2
 hreg = 4
 post_inc = true
 
+# `stb2_8a` (above): non-chained IDM clear store bank2[h6 + Y] (Y 0..15).
+# Measured 2026-12-23 (mc-1r1/tools/probe_stb2_8a.py): writes EXACTLY ONE
+# word at [h6 + Y]; a PAIR of 8a stores in one bundle writes BOTH words
+# (unlike bare `stb2_8c` duals, which alias to one); three stores/bundle
+# drop all but one (port cap 2); 8a|8c mixed pair DROPS the 8a (cpsat bans
+# the mix). Enables address-precise, chain-free clear store scheduling.
+
 # --- Bank 4 indexed (h4, h7) ---
 
 [[rules]]
