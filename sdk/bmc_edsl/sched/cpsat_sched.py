@@ -157,6 +157,9 @@ class Candidate:
     rmw_pairs: tuple[tuple[int, int], ...] = ()
     fixed_regs: tuple[tuple[int, tuple[int, ...]], ...] = ()
     adj_regs: tuple[tuple[int, int, int], ...] = ()
+    # Bridge `emit_forbidden` law (e.g. DSP5 `add3`): legal packing option,
+    # never a legal pick. See `_forbidden_mnemonics` repair in the block loop.
+    forbidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,6 +184,8 @@ class DepEdge:
     dst_inst: int
     min_delta: int = 1
     exact_delta: int | None = None
+    # Stereo co-locate pins: preference (objective reward), not a constraint.
+    soft: bool = False
 
 
 @dataclass
@@ -213,6 +218,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
                 rmw_pairs=tuple((p[0], p[1]) for p in c.get("rmw_pairs", ())),
                 fixed_regs=tuple((f[0], tuple(f[1])) for f in c.get("fixed_regs", ())),
                 adj_regs=tuple((a[0], a[1], a[2]) for a in c.get("adj_regs", ())),
+                forbidden=bool(c.get("forbidden", False)),
             )
             for c in item["candidates"]
         )
@@ -238,6 +244,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
             dst_inst=int(d["dst_inst"]),
             min_delta=int(d.get("min_delta", 1)),
             exact_delta=d.get("exact_delta"),
+            soft=bool(d.get("soft", False)),
         )
         for d in raw.get("deps", ())
     ]
@@ -300,10 +307,10 @@ def compute_asap_alap(
     for dep in prob.deps:
         s = id_to_idx[dep.src_inst]
         d = id_to_idx[dep.dst_inst]
-        if dep.exact_delta is not None:
+        if dep.exact_delta is not None and not dep.soft:
             edges.append((s, d, dep.exact_delta))
             edges.append((d, s, -dep.exact_delta))
-        else:
+        elif not dep.soft:
             edges.append((s, d, dep.min_delta))
 
     es = [0] * n
@@ -422,9 +429,11 @@ def list_schedule_block(
     for dep in prob.deps:
         s = id_to_idx[dep.src_inst]
         d = id_to_idx[dep.dst_inst]
-        if dep.exact_delta == 0:
+        if dep.exact_delta == 0 and not dep.soft:
             same_cycle_group[s].append(d)
             same_cycle_rep[d] = s
+        elif dep.soft:
+            continue
         else:
             delta = dep.exact_delta if dep.exact_delta is not None else dep.min_delta
             preds[d].append((s, delta))
@@ -1004,6 +1013,35 @@ def _default_num_workers() -> int | None:
     return count - 2 if count is not None and count >= 4 else None
 
 
+def _forbidden_mnemonics(prob: BlockProblem) -> set[str]:
+    """Mnemonics the bridge marks `emit_forbidden` (candidate-only encodings)."""
+    return {c.mnemonic for inst in prob.insts for c in inst.candidates if c.forbidden}
+
+
+def _forbidden_picks(prob: BlockProblem, bundles: list[dict[str, Any]]) -> int:
+    """Count schedule ops that picked a forbidden-mnemonic candidate."""
+    fb = _forbidden_mnemonics(prob)
+    if not fb:
+        return 0
+    return sum(1 for b in bundles for o in b["ops"] if o["mnemonic"] in fb)
+
+
+def _pin_sat_counts(prob: BlockProblem, bundles: list[dict[str, Any]]) -> tuple[int, int]:
+    """Count stereo pins satisfied (both members in one bundle) out of the total."""
+    soft_edges = [d for d in prob.deps if d.exact_delta == 0 and d.soft]
+    if not soft_edges:
+        return 0, 0
+    cyc: dict[int, int] = {}
+    for b in bundles:
+        for o in b["ops"]:
+            cyc[o["inst_id"]] = b["cycle"]
+    sat = sum(
+        1 for d in soft_edges
+        if d.src_inst in cyc and cyc.get(d.dst_inst) == cyc[d.src_inst]
+    )
+    return sat, len(soft_edges)
+
+
 def schedule_block_cpsat(
     prob: BlockProblem,
     classes: list[CertifiedClass],
@@ -1014,6 +1052,8 @@ def schedule_block_cpsat(
     strict_no_regression: bool = True,
     warm_start: tuple[dict[int, int], dict[int, int]] | None = None,
     allowed_regs: dict[int, list[int]] | None = None,
+    pin_weight: int = 32,
+    forbid_mnemonics: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     if not HAS_ORTOOLS:
         raise RuntimeError("ortools is not installed; run with --mode list or install ortools")
@@ -1120,10 +1160,27 @@ def schedule_block_cpsat(
                 # Keep full +1+lat separation.
                 model.Add(cycle[u] >= cycle[d] + 1 + inst_latency[d])
 
+    # Bridge `emit_forbidden` laws (repair mode): hard-exclude candidate-only
+    # encodings (e.g. DSP5 `add3`). Off by default: normal solves keep the
+    # packing freedom the law comments call load-bearing for sec0.
+    if forbid_mnemonics:
+        for i, inst in enumerate(prob.insts):
+            for k, cand in enumerate(inst.candidates):
+                if cand.mnemonic in forbid_mnemonics:
+                    model.Add(active_cand[i][k] == 0)
+
+    pin_sat_lits: list = []
     for edge in prob.deps:
         s = id_to_idx[edge.src_inst]
         d = id_to_idx[edge.dst_inst]
-        if edge.exact_delta is not None:
+        if edge.exact_delta is not None and edge.soft:
+            # Stereo pin: rewarded preference, breakable when the schedule
+            # pays off (objective: pin_weight per satisfied pair).
+            sat = model.NewBoolVar(f"pinsat_{s}_{d}")
+            model.Add(cycle[d] == cycle[s]).OnlyEnforceIf(sat)
+            model.Add(cycle[d] != cycle[s]).OnlyEnforceIf(sat.Not())
+            pin_sat_lits.append(sat)
+        elif edge.exact_delta is not None:
             model.Add(cycle[d] == cycle[s] + edge.exact_delta)
         else:
             model.Add(cycle[d] >= cycle[s] + edge.min_delta)
@@ -1508,7 +1565,10 @@ def schedule_block_cpsat(
     # --- F. Objective ---
     total_words = model.NewIntVar(0, horizon * (MAX_BODY_WORDS + 1), "total_words")
     model.Add(total_words == sum(total_words_terms))
-    model.Minimize(makespan * 4096 + total_words)
+    if pin_sat_lits and pin_weight > 0:
+        model.Minimize(makespan * 4096 + total_words - pin_weight * sum(pin_sat_lits))
+    else:
+        model.Minimize(makespan * 4096 + total_words)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_s
@@ -1544,7 +1604,11 @@ def schedule_block_cpsat(
         ops_t = [i for i in range(n_insts) if int(solver.Value(cycle[i])) == t]
         bundles_ops.append((cls, blen, ops_t))
 
-    return _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, status_name)
+    out = _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, status_name)
+    sat, total = _pin_sat_counts(prob, out["bundles"])
+    if total:
+        out["pin_sat"] = f"{sat}/{total}"
+    return out
 
 
 # =============================================================================
@@ -1696,6 +1760,8 @@ def schedule_block_rolling(
     sweep: str = "fwd",
     relax_boundary: bool = True,
     on_pass: Any | None = None,
+    pin_weight: int = 32,
+    forbid_mnemonics: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """
     Rolling-Window CP-SAT (LNS) over a global initial schedule from Tier 2
@@ -1840,6 +1906,8 @@ def schedule_block_rolling(
             strict_no_regression=True,
             warm_start=(win_orig_cycle, cur_regs),
             allowed_regs=win_allowed,
+            pin_weight=pin_weight,
+            forbid_mnemonics=forbid_mnemonics,
         )
         old_len = win_end - win_start
         if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
@@ -1927,7 +1995,7 @@ def schedule_block_rolling(
     # Renumber cycle indices cleanly.
     for idx, b in enumerate(cur_bundles):
         b["cycle"] = idx
-    return {
+    out = {
         "name": prob.name,
         "status": "FEASIBLE",
         "cycles": len(cur_bundles),
@@ -1937,6 +2005,10 @@ def schedule_block_rolling(
         "value_regs": cur_regs,
         "bundles": cur_bundles,
     }
+    sat, total = _pin_sat_counts(prob, cur_bundles)
+    if total:
+        out["pin_sat"] = f"{sat}/{total}"
+    return out
 
 
 def _build_schedule_output(
@@ -2028,6 +2100,8 @@ def schedule_block(
     window_cycles: int = 36,
     overlap_cycles: int = 18,
     max_window_ops: int = 55,
+    pin_weight: int = 32,
+    forbid_mnemonics: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     if mode == "list" or not HAS_ORTOOLS:
         return list_schedule_block(prob, classes)
@@ -2047,6 +2121,8 @@ def schedule_block(
             window_cycles=window_cycles,
             overlap_cycles=overlap_cycles,
             max_window_ops=max_window_ops,
+            pin_weight=pin_weight,
+            forbid_mnemonics=forbid_mnemonics,
         )
     # Small block under `rolling` with `cpsat_small_blocks`: full CP-SAT; fall back
     # to a rolling window if a tight model (clobber-injected loops) says INFEASIBLE.
@@ -2059,6 +2135,8 @@ def schedule_block(
             random_seed=random_seed,
             max_cycles=max_cycles,
             strict_no_regression=strict_no_regression,
+            pin_weight=pin_weight,
+            forbid_mnemonics=forbid_mnemonics,
         )
         if res.get("status") == "INFEASIBLE":
             return schedule_block_rolling(
@@ -2083,6 +2161,8 @@ def schedule_block(
         random_seed=random_seed,
         max_cycles=max_cycles,
         strict_no_regression=strict_no_regression,
+        pin_weight=pin_weight,
+        forbid_mnemonics=forbid_mnemonics,
     )
 
 
@@ -2101,16 +2181,17 @@ def schedule_kernel_blocks(
                 prob.pinned_regs[v] = global_regs[v]
         sched = schedule_block(prob, classes, **kwargs)
         if sched.get("status") == "INFEASIBLE" and any(
-            d.get("exact_delta") == 0 for d in raw_b.get("deps", [])
+            d.get("exact_delta") == 0 and d.get("soft") for d in raw_b.get("deps", [])
         ):
-            # Stereo-pair co-locate pins (export `stereo_colocate`) are
-            # legality-gated per-pair, but a pin can still push a bundle's
-            # register pressure past the 8-register cap (e.g. two `mul`s
-            # with four distinct inputs). Soft policy: drop ALL pins and
-            # re-solve; the schedule falls back to free L/R placement.
+            # Stereo-pair co-locate pins are preferences (objective reward);
+            # if the model is still INFEASIBLE (e.g. regalloc pressure), drop
+            # ONLY the soft pins - hardware-mandated exact edges (cmp ->
+            # `setflags` co-scheduling) must survive - and re-solve.
             stripped = dict(raw_b)
             stripped["deps"] = [
-                d for d in raw_b.get("deps", []) if d.get("exact_delta") != 0
+                d
+                for d in raw_b.get("deps", [])
+                if not (d.get("exact_delta") == 0 and d.get("soft"))
             ]
             prob = parse_block_problem(stripped)
             for v in set(prob.live_in) | set(prob.live_out):
@@ -2118,6 +2199,22 @@ def schedule_kernel_blocks(
                     prob.pinned_regs[v] = global_regs[v]
             sched = schedule_block(prob, classes, **kwargs)
             sched["pins_stripped"] = True
+        fb = _forbidden_mnemonics(prob)
+        if (
+            fb
+            and sched.get("status") in ("OPTIMAL", "FEASIBLE")
+            and _forbidden_picks(prob, sched.get("bundles", ()))
+        ):
+            # A time-limit/rolling solution picked an `emit_forbidden`
+            # candidate-only encoding (e.g. DSP5 `add3`), which `emit_asm.py`
+            # rejects at link time. Re-solve the block with those encodings
+            # hard-excluded: legal alternatives (`sum8`, `mac_p1p2c0`) exist,
+            # so the link guard no longer flakes. Normal solves (never any
+            # pick, e.g. all certified k42 runs) pay nothing.
+            sched = schedule_block(
+                prob, classes, forbid_mnemonics=frozenset(fb), **kwargs
+            )
+            sched["forbidden_repair"] = True
         for v_k, reg in sched.get("value_regs", {}).items():
             global_regs[int(v_k)] = int(reg)
         results.append(sched)
@@ -2145,6 +2242,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=None, help="CP-SAT parallel search workers (default: cpu_count - 2 if >= 4, else OR-Tools default)")
     ap.add_argument("--seed", type=int, default=101, help="CP-SAT solver random_seed for reproducible schedules (default: 101)")
     ap.add_argument("--max-cycles", type=int, default=None, help="Explicit cycle horizon override")
+    ap.add_argument("--pin-weight", type=int, default=32, help="Objective reward per satisfied stereo pin (in word units; 0 disables). Pins are breakable preferences (default 32)")
     ap.add_argument("--allow-regression", action="store_true", help="Do not cap at stock_cycles")
     args = ap.parse_args()
 
@@ -2169,6 +2267,7 @@ def main() -> int:
             window_cycles=args.window_cycles,
             overlap_cycles=args.overlap_cycles,
             max_window_ops=args.max_window_ops,
+            pin_weight=args.pin_weight,
         )
         ok = all(r["status"] in ("OPTIMAL", "FEASIBLE") for r in results)
         payload = json.dumps({"name": raw.get("name", ""), "blocks": results}, indent=2)
@@ -2190,7 +2289,35 @@ def main() -> int:
             window_cycles=args.window_cycles,
             overlap_cycles=args.overlap_cycles,
             max_window_ops=args.max_window_ops,
+            pin_weight=args.pin_weight,
         )
+        fb = _forbidden_mnemonics(prob)
+        if (
+            fb
+            and result["status"] in ("OPTIMAL", "FEASIBLE")
+            and _forbidden_picks(prob, result.get("bundles", ()))
+        ):
+            # Same `emit_forbidden` repair as `schedule_kernel_blocks`.
+            result = schedule_block(
+                prob,
+                classes,
+                mode=args.mode,
+                time_limit_s=args.time_limit,
+                num_workers=args.workers,
+                random_seed=args.seed,
+                max_cycles=args.max_cycles,
+                strict_no_regression=not args.allow_regression,
+                window_time_s=args.window_time,
+                max_passes=args.passes,
+                sweep=args.sweep,
+                relax_boundary=not args.no_relax_boundary,
+                window_cycles=args.window_cycles,
+                overlap_cycles=args.overlap_cycles,
+                max_window_ops=args.max_window_ops,
+                pin_weight=args.pin_weight,
+                forbid_mnemonics=frozenset(fb),
+            )
+            result["forbidden_repair"] = True
         ok = result["status"] in ("OPTIMAL", "FEASIBLE")
         payload = json.dumps(result, indent=2)
 

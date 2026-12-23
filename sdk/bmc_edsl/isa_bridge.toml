@@ -15,6 +15,11 @@ mnemonic = "add3"
 # This mnemonic must NEVER appear in emitted code; `emit_asm.py` enforces
 # that as a hard link-time guard (keeping it emittable-as-candidate is
 # load-bearing for sec0 packing: policy lift_only costs +50 sec0 bundles).
+# `emit_forbidden` makes CP-SAT treat it as candidate-only: normal solves
+# keep the packing freedom (and never pick it in practice); on a pick the
+# scheduler re-solves the block with a hard constraint, so the link-time
+# guard no longer flakes.
+emit_forbidden = true
 [rules.action]
 kind = "map"
 op = "add3"

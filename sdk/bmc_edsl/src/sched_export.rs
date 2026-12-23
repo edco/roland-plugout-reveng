@@ -140,6 +140,10 @@ pub struct CandidateJson {
     pub rmw_pairs: Vec<(u32, u32)>,
     pub fixed_regs: Vec<(u32, Vec<u8>)>,
     pub adj_regs: Vec<(u32, u32, u8)>,
+    /// Bridge `emit_forbidden` law: keep as packing option, scheduler must
+    /// never select it (see `emit_asm.py` link-time guard).
+    #[serde(default)]
+    pub forbidden: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -148,6 +152,10 @@ pub struct DepEdgeJson {
     pub dst_inst: u32,
     pub min_delta: u32,
     pub exact_delta: Option<i32>,
+    /// Preference, not a constraint: the scheduler may pay cycles to break
+    /// it (stereo co-locate pins; legality is pre-gated at export).
+    #[serde(default)]
+    pub soft: bool,
 }
 
 // =============================================================================
@@ -1195,6 +1203,7 @@ fn export_single_block(
                 rmw_pairs: Vec::new(),
                 fixed_regs: Vec::new(),
                 adj_regs: Vec::new(),
+                forbidden: false,
             }],
             cond_cc: maybe_cond.map(|c| c.cc.0),
             cond_negate: maybe_cond.map(|c| c.negate).unwrap_or(false),
@@ -1220,6 +1229,7 @@ fn export_single_block(
                 dst_inst: jmp_id,
                 min_delta: if needs_prior_flags { 2 } else if is_ctrl { 1 } else { 0 },
                 exact_delta: None,
+                soft: false,
             });
         }
     }
@@ -1270,6 +1280,7 @@ fn enumerate_candidates(
             rmw_pairs: Vec::new(),
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
+            forbidden: false,
         }]),
 
         // Bundle-level slot-skip `cond` unit word (Tier 2b-B pair conds): a C-unit word
@@ -1284,6 +1295,7 @@ fn enumerate_candidates(
             rmw_pairs: Vec::new(),
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
+            forbidden: false,
         }]),
 
         Op::Call { args, arg_regs, ret_regs, .. } => {
@@ -1303,6 +1315,7 @@ fn enumerate_candidates(
                 rmw_pairs: Vec::new(),
                 fixed_regs,
                 adj_regs: Vec::new(),
+                forbidden: false,
             }])
         }
 
@@ -1323,6 +1336,7 @@ fn enumerate_candidates(
                 rmw_pairs: Vec::new(),
                 fixed_regs,
                 adj_regs: Vec::new(),
+                forbidden: false,
             }])
         }
 
@@ -1335,6 +1349,7 @@ fn enumerate_candidates(
             rmw_pairs: Vec::new(),
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
+            forbidden: false,
         }]),
 
         Op::Ret { values, ret_regs } => {
@@ -1352,6 +1367,7 @@ fn enumerate_candidates(
                 rmw_pairs: Vec::new(),
                 fixed_regs,
                 adj_regs: Vec::new(),
+                forbidden: false,
             }])
         }
 
@@ -1364,6 +1380,7 @@ fn enumerate_candidates(
             rmw_pairs: Vec::new(),
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
+            forbidden: false,
         }]),
 
         // `Select`: predicated `mov` / `f4` / `pow2` overwriting `on_false` in place.
@@ -1903,6 +1920,7 @@ fn try_bind_rule(
         rmw_pairs,
         fixed_regs,
         adj_regs,
+        forbidden: er.rule.emit_forbidden,
     })
 }
 
@@ -2019,7 +2037,7 @@ fn build_dep_edges(
     let mut edges: Vec<DepEdgeJson> = Vec::new();
     let mut add_edge = |src: u32, dst: u32, min_delta: u32, exact: Option<i32>| {
         if src != dst {
-            edges.push(DepEdgeJson { src_inst: src, dst_inst: dst, min_delta, exact_delta: exact });
+            edges.push(DepEdgeJson { src_inst: src, dst_inst: dst, min_delta, exact_delta: exact, soft: false });
         }
     };
 
@@ -2508,7 +2526,13 @@ fn build_dep_edges(
             if reaches(x, y) || reaches(y, x) {
                 continue;
             }
-            edges.push(DepEdgeJson { src_inst: x, dst_inst: y, min_delta: 0, exact_delta: Some(0) });
+            edges.push(DepEdgeJson {
+                src_inst: x,
+                dst_inst: y,
+                min_delta: 0,
+                exact_delta: Some(0),
+                soft: true,
+            });
         }
     }
 

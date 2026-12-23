@@ -36,6 +36,12 @@ pub struct VariantRule {
     /// (still strictly forbidden for backend emission).
     #[serde(default)]
     pub allow_uncertified_lift: bool,
+    /// Candidate-only mnemonic: the encoding stays in the scheduler's
+    /// candidate set (load-bearing for class packing), but CP-SAT must never
+    /// pick it (silicon semantics diverge from the eDSL model); `emit_asm.py`
+    /// enforces the same law at link time as a backstop.
+    #[serde(default)]
+    pub emit_forbidden: bool,
     pub action: BridgeAction,
 }
 
