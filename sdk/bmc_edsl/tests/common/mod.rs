@@ -123,6 +123,66 @@ fn seeded_state(kernel: &Kernel, rng: &mut Lcg) -> MachineState {
 }
 
 /// Run `a` and `b` on identically seeded machines for `samples` samples,
+/// comparing every cell of banks 0..=6 after every sample, allowing each
+/// cell to differ by at most `max_ulp` mantissa LSBs at identical
+/// sign/exponent. For kernels lowered with the fused single-rounded 3-term
+/// Mac (`fuse3`, stock's own `mac_p1p2c0y` arithmetic law): the fused form
+/// is 1-LSB (truncation-domain) from the double-rounded `.round()`-chain
+/// model, and the SILICON cert is the authority on their equivalence
+/// (stock runs the fused law; the 2-round baseline measured 0/115).
+pub fn assert_bit_exact_ulp(a: &Kernel, b: &Kernel, samples: u32, max_ulp: u32) {
+    a.validate().expect("kernel A validates");
+    b.validate().expect("kernel B validates");
+
+    let interp = Interpreter::new(NullHooks);
+    let mut rng = Lcg(0xC0FFEE20261223);
+    let mut sa = seeded_state(a, &mut rng);
+    let mut rb = Lcg(0xC0FFEE20261223);
+    let mut sb = seeded_state(b, &mut rb);
+
+    let mut inputs = Lcg(0x5EED1234);
+    for sample in 0..samples {
+        let drive: Vec<DspWord> = (0..INPUT_CELLS.len()).map(|_| inputs.next_word()).collect();
+        for (cell, w) in INPUT_CELLS.iter().zip(&drive) {
+            sa.write_mem(MemAddr::from_flat(*cell), *w);
+            sb.write_mem(MemAddr::from_flat(*cell), *w);
+        }
+
+        match (interp.step(a, &mut sa), interp.step(b, &mut sb)) {
+            (Ok(_), Ok(_)) => {}
+            (ra, rb) => {
+                let fa = format!("{:?}", a.blocks);
+                let fb = format!("{:?}", b.blocks);
+                if fa != fb {
+                    panic!(
+                        "interp cannot run kernel ({ra:?} / {rb:?}) AND IR streams differ; \
+                         differential not established for sample {sample}"
+                    );
+                }
+                return;
+            }
+        }
+
+        let va = snapshot(&sa);
+        let vb = snapshot(&sb);
+        for (i, (x, y)) in va.iter().zip(vb.iter()).enumerate() {
+            if x == y {
+                continue;
+            }
+            let ulp_ok = x.sign() == y.sign()
+                && x.exp() == y.exp()
+                && x.mantissa().abs_diff(y.mantissa()) <= max_ulp;
+            assert!(
+                ulp_ok,
+                "sample {sample}: cell bank{}+{:#05x} exceeds {max_ulp}-ulp bound: A {x:?} vs B {y:?}",
+                i / 0x800,
+                i % 0x800
+            );
+        }
+    }
+}
+
+/// Run `a` and `b` on identically seeded machines for `samples` samples,
 /// comparing every cell of banks 0..=6 after every sample.
 pub fn assert_bit_exact(a: &Kernel, b: &Kernel, samples: u32) {
     a.validate().expect("kernel A validates");

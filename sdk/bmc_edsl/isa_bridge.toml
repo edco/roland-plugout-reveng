@@ -1177,9 +1177,20 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2c0y"
+# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23): the product requires
+# IMMEDIATE Y: `rD <- rX*Y + W + Z` with the C field INERT (the legacy
+# `c*Z` reading was refuted at C=r0=3.0). With a REGISTER Y the product is
+# ABSENT: silicon decodes the plain adder `rD <- rX + W + Z`. The `fuse3`
+# producer (3-term sums, k42 resonator p/o sites) binds register Y, so the
+# damping products VANISHED: 128 picks -> cert FAIL 2026-12-23 (digest
+# 3a0a1697...) with gross divergences at every fused-site cell
+# (0x2130/2131/2134, 0x212a/212b, 0x20b0..0x20ef, 0x2400/0x2410/0x241f).
+# Stock's 128 sites encode the coefficient as an immediate; our sites
+# (RAM coefficient cells 0xc0f7+) cannot. lift_only.
+policy = "lift_only"
 [rules.action]
 kind = "map"
-op = "mac" # PROCESS-REVIEW-1 M1 device law: rD <- rX*Y + W + Z
+op = "mac" # lift: rD <- rX*Y + W + Z (immediate Y; stock encoding)
 inputs = [
   { from = "field", name = "X" },
   { from = "field", name = "Y" },
@@ -1372,9 +1383,17 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2wp2c0y"
+# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23): IMMEDIATE Y gives
+# `rD <- -rX*Y + W + Z` (C inert, verified at C=r0=3.0). With a REGISTER Y
+# the product is ABSENT: silicon executes `-rX + W + Z`. The `fuse3`
+# producer (k42 dry-blend sites, coefficient cell 0xc077 = RAM) binds
+# register Y -> product-less adders -> cert FAIL 2026-12-23 (digest
+# 3a0a1697...). Stock's 68 sites encode the coefficient as an immediate.
+# lift_only: the y-family product is immediate-Y-only for producers.
+policy = "lift_only"
 [rules.action]
 kind = "map"
-op = "mac" # P8-INF1 device law: rD <- -rX*Y + W + Z (C field inert)
+op = "mac" # lift: rD <- -rX*Y + W + Z (immediate Y; stock encoding)
 inputs = [
   { from = "field", name = "X" },
   { from = "field", name = "Y" },

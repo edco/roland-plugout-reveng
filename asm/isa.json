@@ -8319,8 +8319,12 @@
             "C",
             "W"
           ],
-          "result": "rD <- rX*Y + W + c*Z (immediate Y with bit 9 clear: products kept; measured 2026-12-13)",
+          "result": "rD <- rX*Y + W + Z (immediate Y, bit 9 clear: product; C field inert - probe_mac_y_law 2026-12-23 refutes the legacy c*Z at C=r0=3.0; REGISTER Y: product ABSENT, plain adder rD <- rX + W + Z; measured 2026-12-13 / 2026-12-23)",
           "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "probe_mac_y_law 2026-12-23 (DSP5 chan 4): REGISTER Y -> product ABSENT: c0y = rX + W + Z (X=2,Y=4,W=8,Z=16 -> 26), identical with C=r0=1.0 and C=r0=3.0. IMMEDIATE Y -> rD = rX*Y + W + Z with C inert: Y=#0.5, C=r0=3.0 -> 25 (the legacy 'c*Z' law predicted 55: refuted). The y-mnemonics require immediate Y for the product; a register Y decodes to the plain 3-term adder."
+            },
             {
               "kind": "corpus-reassembly",
               "note": "immediate Y with bit 9 clear: reproduced by the corpus only"
@@ -8640,6 +8644,10 @@
           ],
           "result": "rD <- -rX*Y + W + Z (C field inert / 1.0, immediate Y with bit 9 clear)",
           "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "probe_mac_y_law 2026-12-23 (DSP5 chan 4): REGISTER Y -> product ABSENT: wp2c0y = -rX + W + Z (X=2,Y=4,W=8,Z=16 -> 22, W/Z-symmetric, identical for C=r0=1.0 and C=r0=3.0). IMMEDIATE Y reproduces -rX*Y + W + Z with C inert (Y=#0.5, C=r0=3.0 -> 23). Producer bindings with register Y (fuse3 3-term sums, k42 cert FAIL 2026-12-23 digest 3a0a1697...) execute the product-less adder."
+            },
             {
               "kind": "corpus-reassembly",
               "note": "immediate Y with bit 9 clear: reproduced by the corpus only; the products are not measured"

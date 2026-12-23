@@ -518,6 +518,14 @@ impl KernelBuilder {
 
     // --- Stereo / slot-array views (`stereo` module; pure sugar) ---
 
+    /// Opt this kernel into the fused single-rounded 3-term Mac lowering
+    /// (`±a*b + c + d` -> `mac_p1p2c0y`/`mac_p1p2wp2c0y`, stock's k42
+    /// damping-tail shape). Off by default; the fused form's equivalence
+    /// to the `.round()`-chained baseline is gated by segment cert.
+    pub fn fuse3(&mut self, on: bool) {
+        with_ctx(|c| c.fuse3 = on);
+    }
+
     /// Mono cell run: `v[i]` loads, `v.set(i, s)` stores.
     pub fn cells(&mut self, len: u16, base: u16) -> crate::stereo::CellsView {
         crate::stereo::CellsView { desc: crate::stereo::Cells::at(base, len) }
@@ -644,8 +652,7 @@ impl KernelBuilder {
 
     // --- Hardware peripherals & escape hatches ---
 
-    pub fn set_hreg(&mut self, hreg: HReg, val: impl IntoSig) {
-        let s = val.into_sig();
+    pub fn set_hreg(&mut self, hreg: HReg, val: impl IntoSig) {        let s = val.into_sig();
         with_ctx(|c| c.stmt_void(None, StmtOp::SetHReg(hreg, s)));
     }
 
@@ -1133,6 +1140,12 @@ pub(crate) struct BuilderState {
     params_tables: Vec<(u16, u16)>,
     /// Stereo pair links declared by `stereo` views/ops (see `StereoPairDecl`).
     stereo_pairs: Vec<StereoPairDecl>,
+    /// Opt-in: lower `±a*b + c + d` sum trees to the fused single-rounded
+    /// dual-field Mac (`mac_p1p2c0y` family, stock's shape for k42's
+    /// damping tails). Default false: the double-rounded `.round()` chain
+    /// stays 1:1 with the baseline oracle. Equivalence of the fused form is
+    /// a SILICON law gated by segment cert.
+    fuse3: bool,
 }
 
 /// A stereo-pair link recorded at emit time, resolved to inst ids by the
@@ -1165,6 +1178,7 @@ impl BuilderState {
             fixed_store_targets: Vec::new(),
             params_tables: Vec::new(),
             stereo_pairs: Vec::new(),
+            fuse3: false,
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
@@ -1698,6 +1712,38 @@ impl Lowerer {
             let (neg, a, b) = prods[p_idx];
             let (oa, ob) = (self.lower_operand(a), self.lower_operand(b));
 
+            // Stock fused 3-term shape: ONE product + TWO scalars lowers to
+            // the dual-field Mac `rD <- ±rX*Y + W + Z` (`mac_p1p2c0y` /
+            // `mac_p1p2wp2c0y`). TRIED 2026-12-23 and SILICON-VETOED:
+            // the y-family product exists ONLY for IMMEDIATE Y; with the
+            // REGISTER Y this producer binds (RAM coefficient cells)
+            // silicon executes the product-less adder `±rX + W + Z`
+            // (`tools/probe_mac_y_law.py`). The full-program cert diverged
+            // at every fused-site cell (digest 3a0a1697…); both rules are
+            // `lift_only` now. Kept gated OFF (`fuse3` default false).
+            let mut fused3 = false;
+            if self.st.fuse3 && acc.is_none() && scalars.len() - s_idx >= 2 {
+                let (n0, s0) = scalars[s_idx];
+                let (n1, s1) = scalars[s_idx + 1];
+                s_idx += 2;
+                p_idx += 1;
+                let wv = self.lower_operand(s0);
+                let wv = if n0 { self.neg_operand(wv) } else { wv };
+                let z = self.lower_operand(s1);
+                let z = if n1 { self.neg_operand(z) } else { z };
+                acc = Some(Operand::Val(
+                    self.emit(None, Op::Mac {
+                        p1: Some(MacTerm::Product(oa, ob)),
+                        neg_p1: neg,
+                        w: Some(wv),
+                        p2: Some(MacTerm::Single(z)),
+                        half: false,
+                        w_mul_c: false,
+                    })[0],
+                ));
+                fused3 = true;
+            }
+
             // NOTE: a `mac_p1w` Law 17 (`w_mul_c`) fusion of
             // `a*b + Barrier(a2 + b2)` -- the stock class-0x478 fused shape,
             // with the unit-factor C register -- was tried for the k42
@@ -1707,23 +1753,25 @@ impl Lowerer {
             // 1,643 -> 1,847. Stock's fused 0x478 sites are
             // accumulator-register dataflow (ldf/stf domain), which the
             // RAM-cell port cannot mirror.
-            let addend = acc.take().or_else(|| {
-                if s_idx < scalars.len() {
-                    let (ns, s) = scalars[s_idx];
-                    s_idx += 1;
-                    let op = self.lower_operand(s);
-                    Some(if ns { self.neg_operand(op) } else { op })
+            if !fused3 {
+                let addend = acc.take().or_else(|| {
+                    if s_idx < scalars.len() {
+                        let (ns, s) = scalars[s_idx];
+                        s_idx += 1;
+                        let op = self.lower_operand(s);
+                        Some(if ns { self.neg_operand(op) } else { op })
+                    } else {
+                        None
+                    }
+                });
+                if let Some(c) = addend {
+                    acc = Some(Operand::Val(
+                        self.emit(None, Op::Mad { mul_a: oa, mul_b: ob, addend: c, sub_prod: neg })[0],
+                    ));
                 } else {
-                    None
+                    let oa_eff = if neg { self.neg_operand(oa) } else { oa };
+                    acc = Some(Operand::Val(self.emit(None, Op::Mul(oa_eff, ob))[0]));
                 }
-            });
-            if let Some(c) = addend {
-                acc = Some(Operand::Val(
-                    self.emit(None, Op::Mad { mul_a: oa, mul_b: ob, addend: c, sub_prod: neg })[0],
-                ));
-            } else {
-                let oa_eff = if neg { self.neg_operand(oa) } else { oa };
-                acc = Some(Operand::Val(self.emit(None, Op::Mul(oa_eff, ob))[0]));
             }
         }
 

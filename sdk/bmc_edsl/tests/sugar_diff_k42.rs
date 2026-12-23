@@ -30,6 +30,11 @@ fn k42_band_bank2_sugar_is_bit_exact() {
     );
 }
 
+// Resonator banks: bit-exact vs the double-rounded baseline (the `fuse3`
+// single-round fusion to stock's 1-unit 3-term MACs was silicon-vetoed
+// 2026-12-23: the y-family product requires IMMEDIATE Y, and register Y
+// (our RAM coefficients) executes a product-less adder — full-program
+// cert diverged at the fused cells; see `isa_bridge.toml` law notes).
 #[test]
 fn k42_resonator_bank_sugar_is_bit_exact() {
     common::assert_bit_exact(
