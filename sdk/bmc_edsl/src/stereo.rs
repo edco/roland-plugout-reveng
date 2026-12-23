@@ -18,7 +18,7 @@
 //! Pair linkage (co-locate edges into the scheduler) is a follow-up step;
 //! the types here carry the structure that step will consume.
 
-use crate::edsl::{IntoSig, Poked, Sig, Slot};
+use crate::edsl::{IntoSig, Poked, Sig, Slot, with_ctx};
 use crate::ir::{MemAddr, MemRef};
 
 // =============================================================================
@@ -48,27 +48,34 @@ impl StereoSig {
         Self([s, s])
     }
     pub fn round(self) -> Self {
-        Self([self.0[0].round(), self.0[1].round()])
+        self.pair_map(|s| s.round())
     }
     pub fn abs(self) -> Self {
-        Self([self.0[0].abs(), self.0[1].abs()])
+        self.pair_map(|s| s.abs())
     }
     pub fn clamp_unit(self) -> Self {
-        Self([self.0[0].clamp_unit(), self.0[1].clamp_unit()])
+        self.pair_map(|s| s.clamp_unit())
     }
     pub fn clamp(self, lo: impl IntoSig, hi: impl IntoSig) -> Self {
         let (lo, hi) = (lo.into_sig(), hi.into_sig());
-        Self([self.0[0].clamp(lo, hi), self.0[1].clamp(lo, hi)])
+        self.pair_map(|s| s.clamp(lo, hi))
+    }
+    /// Per-channel unary op: emit both, record the pair link.
+    fn pair_map(self, f: impl Fn(Sig) -> Sig) -> Self {
+        let l = f(self.0[0]);
+        let r = f(self.0[1]);
+        with_ctx(|c| c.note_stereo_expr_pair(l.node(), r.node()));
+        Self([l, r])
     }
 }
 
-/// Per-channel binary op helper.
-fn zip(
-    x: StereoSig,
-    y: StereoSig,
-    f: impl Fn(Sig, Sig) -> Sig,
-) -> StereoSig {
-    StereoSig([f(x.0[0], y.0[0]), f(x.0[1], y.0[1])])
+/// Per-channel binary op helper: emits L then R and records the pair link
+/// (the two tree roots) for the scheduler's co-locate pass.
+fn zip(x: StereoSig, y: StereoSig, f: impl Fn(Sig, Sig) -> Sig) -> StereoSig {
+    let l = f(x.0[0], y.0[0]);
+    let r = f(x.0[1], y.0[1]);
+    with_ctx(|c| c.note_stereo_expr_pair(l.node(), r.node()));
+    StereoSig([l, r])
 }
 
 impl core::ops::Add<StereoSig> for StereoSig {
@@ -96,21 +103,30 @@ macro_rules! stereo_scalar_op {
             type Output = StereoSig;
             fn add(self, r: $t) -> StereoSig {
                 let r = r.into_sig();
-                StereoSig([self.0[0] + r, self.0[1] + r])
+                let l = self.0[0] + r;
+                let rr = self.0[1] + r;
+                with_ctx(|c| c.note_stereo_expr_pair(l.node(), rr.node()));
+                StereoSig([l, rr])
             }
         }
         impl core::ops::Sub<$t> for StereoSig {
             type Output = StereoSig;
             fn sub(self, r: $t) -> StereoSig {
                 let r = r.into_sig();
-                StereoSig([self.0[0] - r, self.0[1] - r])
+                let l = self.0[0] - r;
+                let rr = self.0[1] - r;
+                with_ctx(|c| c.note_stereo_expr_pair(l.node(), rr.node()));
+                StereoSig([l, rr])
             }
         }
         impl core::ops::Mul<$t> for StereoSig {
             type Output = StereoSig;
             fn mul(self, r: $t) -> StereoSig {
                 let r = r.into_sig();
-                StereoSig([self.0[0] * r, self.0[1] * r])
+                let l = self.0[0] * r;
+                let rr = self.0[1] * r;
+                with_ctx(|c| c.note_stereo_expr_pair(l.node(), rr.node()));
+                StereoSig([l, rr])
             }
         }
     };
@@ -226,11 +242,19 @@ impl StereoView {
         slot_at(self.desc.base + off)
     }
     pub fn get(self, i: u16) -> StereoSig {
-        StereoSig([self.slot_ch(0, i).get(), self.slot_ch(1, i).get()])
+        // The two `Slot::get` calls emit exactly two statements at the
+        // watermark and `a + 1`; record the pair for co-locate scheduling.
+        let (blk, a) = with_ctx(|c| c.stereo_watermark());
+        let l = self.slot_ch(0, i).get();
+        let r = self.slot_ch(1, i).get();
+        with_ctx(|c| c.note_stereo_stmt_pair(blk, a, a + 1));
+        StereoSig([l, r])
     }
     pub fn set(self, i: u16, v: StereoSig) {
+        let (blk, a) = with_ctx(|c| c.stereo_watermark());
         self.slot_ch(0, i).set(v.l());
         self.slot_ch(1, i).set(v.r());
+        with_ctx(|c| c.note_stereo_stmt_pair(blk, a, a + 1));
     }
     pub fn set_l(self, i: u16, v: impl IntoSig) {
         self.slot_ch(0, i).set(v)

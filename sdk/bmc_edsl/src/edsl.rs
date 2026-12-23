@@ -27,7 +27,7 @@ thread_local! {
     static CTX: RefCell<Option<BuilderState>> = const { RefCell::new(None) };
 }
 
-fn with_ctx<R>(f: impl FnOnce(&mut BuilderState) -> R) -> R {
+pub(crate) fn with_ctx<R>(f: impl FnOnce(&mut BuilderState) -> R) -> R {
     CTX.with(|cell| {
         let mut guard = cell.borrow_mut();
         f(guard.as_mut().expect("bmc_edsl ops must run inside `build_kernel`"))
@@ -158,6 +158,11 @@ impl Sig {
     /// Pre-seeded node 0 (`0.0`) and node 1 (`1.0`) in every `BuilderState`.
     pub const ZERO: Self = Self(0);
     pub const ONE: Self = Self(1);
+
+    /// Expression-arena node id (stereo pair bookkeeping).
+    pub(crate) fn node(self) -> u32 {
+        self.0
+    }
 }
 
 #[must_use = "runtime-poked immediate handle is unused"]
@@ -1112,7 +1117,7 @@ struct EdslBlock {
     term: EdslTerm,
 }
 
-struct BuilderState {
+pub(crate) struct BuilderState {
     name: String,
     required_core: CoreKind,
     exprs: Vec<ExprNode>,
@@ -1126,6 +1131,18 @@ struct BuilderState {
     fixed_store_targets: Vec<u16>,
     /// Registered `params` tables `(base, len)`: write-never by contract.
     params_tables: Vec<(u16, u16)>,
+    /// Stereo pair links declared by `stereo` views/ops (see `StereoPairDecl`).
+    stereo_pairs: Vec<StereoPairDecl>,
+}
+
+/// A stereo-pair link recorded at emit time, resolved to inst ids by the
+/// lowerer and exported as `STEREO_COLOCATE_TAG` origins for the scheduler.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StereoPairDecl {
+    /// Two statements in the same block (view `get`/`set`: L stmt, R stmt).
+    Stmt { block: u32, l: u32, r: u32 },
+    /// Two expression nodes (`StereoSig` per-channel op: L tree root, R tree root).
+    Expr { l: u32, r: u32 },
 }
 
 impl BuilderState {
@@ -1147,6 +1164,7 @@ impl BuilderState {
             reg_abi: None,
             fixed_store_targets: Vec::new(),
             params_tables: Vec::new(),
+            stereo_pairs: Vec::new(),
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
@@ -1174,8 +1192,20 @@ impl BuilderState {
         sig
     }
 
-    fn note_store_target(&mut self, target: MemRef) {
-        if let MemRef::Fixed(addr) = target {
+    /// Current emission watermark: `(block, statement count)`. Stereo views
+    /// read this around their two `Slot` emits to record `(l_idx, r_idx)`.
+    pub(crate) fn stereo_watermark(&mut self) -> (u32, u32) {
+        let b = self.cur_block.0 as usize;
+        (self.cur_block.0, self.blocks[b].stmts.len() as u32)
+    }
+    pub(crate) fn note_stereo_stmt_pair(&mut self, block: u32, l: u32, r: u32) {
+        self.stereo_pairs.push(StereoPairDecl::Stmt { block, l, r });
+    }
+    pub(crate) fn note_stereo_expr_pair(&mut self, l: u32, r: u32) {
+        self.stereo_pairs.push(StereoPairDecl::Expr { l, r });
+    }
+
+    fn note_store_target(&mut self, target: MemRef) {        if let MemRef::Fixed(addr) = target {
             self.fixed_store_targets.push(addr.to_flat());
             if addr.bank == MemBank::Bank7 {
                 self.required_core = CoreKind::Dspm;
@@ -1240,6 +1270,12 @@ struct Lowerer {
     cur_blk: usize,
     next_val: u32,
     next_inst: u32,
+    /// Inst that produced each SSA value (`u32::MAX` for pre-allocated params).
+    inst_of_val: Vec<u32>,
+    /// Last inst id emitted (statement-level provenance).
+    last_inst: u32,
+    /// `(block, stmt_idx) -> inst id` for statement-shaped stereo pairs.
+    stmt_insts: Vec<(u32, u32, u32)>,
 }
 
 impl Lowerer {
@@ -1258,6 +1294,9 @@ impl Lowerer {
             cur_blk: 0,
             next_val: 0,
             next_inst: 0,
+            inst_of_val: Vec::new(),
+            last_inst: u32::MAX,
+            stmt_insts: Vec::new(),
         }
     }
 
@@ -1269,6 +1308,7 @@ impl Lowerer {
                 let vid = ValueId(self.next_val);
                 self.next_val += 1;
                 self.out_blocks[b].params.push(vid);
+                self.inst_of_val.resize(self.next_val as usize, u32::MAX);
                 self.cache[sig.0 as usize] = Some(vid);
             }
         }
@@ -1279,6 +1319,7 @@ impl Lowerer {
             self.cur_blk = b;
             for si in 0..self.st.blocks[b].stmts.len() {
                 self.lower_stmt(b, si);
+                self.stmt_insts.push((b as u32, si as u32, self.last_inst));
             }
             // Pin any expression created in this block that is consumed by a child block.
             for ci in 0..self.st.blocks[b].created.len() {
@@ -1307,6 +1348,59 @@ impl Lowerer {
                 },
             };
             self.out_blocks[b].term = term;
+        }
+
+        // Resolve stereo-pair links to inst provenance: tag both member insts
+        // with `STEREO_COLOCATE_TAG` origins (pair id + channel) so
+        // `sched_export` can request same-bundle co-scheduling. Statement
+        // pairs map `(block, stmt) -> inst`; expression pairs map the channel
+        // tree root through the lowering cache to the inst that produced its
+        // value (`round()` is an identity `Barrier`, so it resolves to the
+        // fused producer, e.g. the mac). Unresolved (folded-away) members skip.
+        let mut pos_of_inst: Vec<(usize, usize)> = vec![(usize::MAX, usize::MAX); self.next_inst as usize];
+        for (bi, blk) in self.out_blocks.iter().enumerate() {
+            for (pi, inst) in blk.insts.iter().enumerate() {
+                pos_of_inst[inst.id.0 as usize] = (bi, pi);
+            }
+        }
+        for (pid, decl) in self.st.stereo_pairs.clone().into_iter().enumerate() {
+            let pair = match decl {
+                StereoPairDecl::Stmt { block, l, r } => {
+                    let g = |si: u32| {
+                        self.stmt_insts
+                            .iter()
+                            .find(|(b, s, _)| *b == block && *s == si)
+                            .map(|x| x.2)
+                    };
+                    match (g(l), g(r)) {
+                        (Some(x), Some(y)) if x != u32::MAX && y != u32::MAX => Some((x, y)),
+                        _ => None,
+                    }
+                }
+                StereoPairDecl::Expr { l, r } => {
+                    let g = |n: u32| {
+                        self.cache[n as usize]
+                            .map(|v| self.inst_of_val.get(v.0 as usize).copied().unwrap_or(u32::MAX))
+                    };
+                    match (g(l), g(r)) {
+                        (Some(x), Some(y)) if x != u32::MAX && y != u32::MAX => Some((x, y)),
+                        _ => None,
+                    }
+                }
+            };
+            if let Some((x, y)) = pair.filter(|(x, y)| x != y) {
+                for (id, ch) in [(x, 0u32), (y, 1)] {
+                    let (bi, pi) = pos_of_inst[id as usize];
+                    let inst = &mut self.out_blocks[bi].insts[pi];
+                    if inst.origin.is_none() {
+                        inst.origin = Some(crate::ir::SourceOrigin {
+                            bundle_index: pid as u32,
+                            word_offset: ch,
+                            unit_slot: crate::ir::STEREO_COLOCATE_TAG,
+                        });
+                    }
+                }
+            }
         }
 
         let kernel = Kernel {
@@ -1390,6 +1484,8 @@ impl Lowerer {
         let results: Vec<ValueId> = (0..n).map(|_| { let v = ValueId(self.next_val); self.next_val += 1; v }).collect();
         let id = InstId(self.next_inst);
         self.next_inst += 1;
+        self.last_inst = id.0;
+        self.inst_of_val.resize(self.next_val as usize, id.0);
         self.out_blocks[self.cur_blk].insts.push(Inst { id, results: results.clone(), pred, op, origin: None });
         results
     }

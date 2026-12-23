@@ -185,6 +185,17 @@ pub struct ExportConfig {
     /// 0x3b0 bundle `cond 8,3,0 | cond 7,2,1 | stb2_8c r7,0 | stb2_8c r7,0` (slot-skip
     /// conds); pairing is only safe with those conds emitted in the same bundle.
     pub pair_indexed_stores: bool,
+    /// Co-schedule stereo-pair member insts in the same bundle (`exact_delta == 0`).
+    /// Reads the `STEREO_COLOCATE_TAG` origins emitted by `stereo` views/ops.
+    /// DEFAULT ON: legal per the stock corpus, which co-issues the same unit
+    /// class on the L/R channel pair thousands of times (seg42: `ld` x2642,
+    /// `st` x1350, `mac_p1` x568, `ymacd` x260, `f6` x134 same-bundle
+    /// co-occurrences) -- this is the source of stock's 4.99 units/bundle.
+    /// Pairs whose members are not the same co-issue class (Ld/St/T), or that
+    /// already have a dependency edge between them, are skipped (soft by
+    /// construction: only safe pairs get the hard pin). Store pairs on the
+    /// 1-write banks (4/5) are skipped (2W port cap, `operation_uses.md`).
+    pub stereo_colocate: bool,
     /// Lane-split Bank-2 dependency tracking: indexed (`stb2_8c`/`ldb2`) accesses
     /// address the 4,096-word IDM window (raw `0..4095`, hreg mod 4,096 — probe
     /// `tools/probe_clear_piggyback.py`, 2026-12-22), which is DISJOINT from the
@@ -215,6 +226,7 @@ impl Default for ExportConfig {
             scratch_pool: Vec::new(),
             legalize_unmatched_mac: true,
             pair_indexed_stores: false,
+            stereo_colocate: true,
             idm_lane_split: false,
             idm_cross_barrier: false,
         }
@@ -2374,6 +2386,82 @@ fn build_dep_edges(
         } else {
             None
         };
+    }
+    // Release the `edges` borrow held by the edge emitter so the post-loop
+    // passes can inspect and extend `edges` directly.
+    drop(add_edge);
+
+    // Stereo-pair co-locate: pair members tagged by the `stereo` sugar (see
+    // `STEREO_COLOCATE_TAG`) get a hard same-bundle pin, the mechanism that
+    // buys stock's stereo density (`ld` x2642, `st` x1350, `mac_p1` x568,
+    // `ymacd` x260, `f6` x134 same-bundle co-occurrences in seg42). Soft by
+    // construction: only pairs that pass the co-issue legality gate receive
+    // the pin; everything else is left to the free schedule.
+    if cfg.stereo_colocate {
+        let mut stereo_pairs: Vec<[Option<u32>; 2]> = Vec::new();
+        for inst in &blk.insts {
+            if let Some(o) = &inst.origin {
+                if o.unit_slot == crate::ir::STEREO_COLOCATE_TAG && o.word_offset < 2 {
+                    let pid = o.bundle_index as usize;
+                    if stereo_pairs.len() <= pid {
+                        stereo_pairs.resize(pid + 1, [None, None]);
+                    }
+                    stereo_pairs[pid][o.word_offset as usize] = Some(inst.id.0);
+                }
+            }
+        }
+        // Co-issue class: same class L/R pairs have stock bundle precedent.
+        // 0 = not co-schedulable as a pair, 1 = direct load, 2 = direct
+        // store, 3 = pure T-unit math.
+        let class_of = |id: u32| -> u8 {
+            let inst = match blk.insts.iter().find(|i| i.id.0 == id) {
+                Some(i) => i,
+                None => return 0,
+            };
+            match &inst.op {
+                Op::LoadDirect(_) => 1,
+                Op::StoreDirect { addr: MemRef::Fixed(addr), .. } => {
+                    // Banks 4/5 have a 1-write/cycle port (2W drops, `operation_uses.md`).
+                    if matches!(addr.bank.index(), 4 | 5) { 0 } else { 2 }
+                }
+                Op::StoreDirect { .. } => 0,
+                Op::Mov(_)
+                | Op::Mul(..)
+                | Op::Mac { .. }
+                | Op::Min(..)
+                | Op::Max(..)
+                | Op::MaxAbs(..)
+                | Op::ScalePow2 { .. }
+                | Op::Ldexp { .. }
+                | Op::PhAbs(_)
+                | Op::PhClamp(_)
+                | Op::PhWrap(_)
+                | Op::PhTri(_)
+                | Op::PhMod2(_)
+                | Op::Floor(_)
+                | Op::Ceil(_)
+                | Op::Sign(_) => 3,
+                _ => 0,
+            }
+        };
+        for [a, b] in stereo_pairs {
+            let (Some(x), Some(y)) = (a, b) else { continue };
+            if x == y {
+                continue;
+            }
+            let (cx, cy) = (class_of(x), class_of(y));
+            if cx == 0 || cx != cy {
+                continue;
+            }
+            // A pre-existing edge between the members (e.g. a layout overlap
+            // making L/R alias) contradicts the delta-0 pin: skip the pair.
+            if edges.iter().any(|e| {
+                (e.src_inst == x && e.dst_inst == y) || (e.src_inst == y && e.dst_inst == x)
+            }) {
+                continue;
+            }
+            edges.push(DepEdgeJson { src_inst: x, dst_inst: y, min_delta: 0, exact_delta: Some(0) });
+        }
     }
 
     Ok(edges)

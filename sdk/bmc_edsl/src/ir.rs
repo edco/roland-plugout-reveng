@@ -785,6 +785,15 @@ pub struct SourceOrigin {
     pub unit_slot: u8,
 }
 
+/// `SourceOrigin::unit_slot` sentinel marking a stereo-pair co-locate link:
+/// `bundle_index` = pair id, `word_offset` = channel (0 = L, 1 = R). The
+/// eDSL lowering tags the two insts implementing one `StereoSig` op (or one
+/// stereo view load/store); `sched_export` turns each tagged pair into a
+/// hard `exact_delta == 0` edge (same bundle) subject to its co-issue class
+/// gate. Kernels built from stock reconstructions carry real bundle
+/// origins; the sentinel slot keeps the two uses disjoint.
+pub const STEREO_COLOCATE_TAG: u8 = 0x5C;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Inst {
     pub id: InstId,
