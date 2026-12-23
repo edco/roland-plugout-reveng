@@ -1482,6 +1482,22 @@ fn enumerate_candidates(
         Op::Ymacd { x, y, d } => match_op_rules(
             block, inst, OpKind::Ymacd, &[*x, *d, *y], &inst.results, poked_imms, rules, cfg, false
         ),
+        // f6 shadow bank (measured 2026-12-21 + program-level A/B 2026-12-24):
+        // SAVE binds the pre-bundle register via dest_read(D) (1 word, unit B);
+        // POP/PEEK have no encoded inputs — the SSA `tok` edge is the scheduler
+        // ordering, not an encoding field.
+        Op::ShadowSave { v } => match_op_rules(
+            block, inst, OpKind::ShadowSave, &[Operand::Val(*v)], &inst.results, poked_imms, rules, cfg, false
+        ),
+        Op::ShadowPop { tok } => match_op_rules(
+            block, inst, OpKind::ShadowPop, &[Operand::Val(*tok)], &inst.results, poked_imms, rules, cfg, false
+        ),
+        Op::ShadowPeek { tok } => match_op_rules(
+            block, inst, OpKind::ShadowPeek, &[Operand::Val(*tok)], &inst.results, poked_imms, rules, cfg, false
+        ),
+        Op::ShadowNoop { .. } => match_op_rules(
+            block, inst, OpKind::ShadowNoop, &[], &inst.results, poked_imms, rules, cfg, false
+        ),
         Op::Mac { .. } => enumerate_mac_candidates(block, inst, poked_imms, rules, cfg),
         Op::Newton { d, d1, y } => match_op_rules(
             block, inst, OpKind::Newton, &[Operand::Val(*d), Operand::Val(*d1), Operand::Val(*y)],
@@ -2793,6 +2809,14 @@ fn build_inst_meta(
                 imms.push(m);
             }
         }
+        Op::ShadowSave { .. } => {
+            // Literal Y selector fields for the f6 shadow bank (emit_asm.py renders
+            // `numbers` fields literally; isa.json pins the variant by exact `when.Y`).
+            numbers.insert("Y".into(), 0);
+        }
+        Op::ShadowPop { .. } => { numbers.insert("Y".into(), 1); }
+        Op::ShadowPeek { .. } => { numbers.insert("Y".into(), 2); }
+        Op::ShadowNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
         Op::Cond { cond, skip_true, skip_false } => {
             // Literal `cond <cc>, <skip_true>, <skip_false>` unit-word fields for `emit_asm.py`.
             numbers.insert("cc".into(), cond.cc.0 as i32);
@@ -3046,8 +3070,10 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
         | Op::SetFlags { .. }
         | Op::Cond { .. }
         | Op::ReadF5 { .. }
+        | Op::ShadowNoop { .. }
         | Op::TailCall { .. }
         | Op::Nop => false,
+        Op::ShadowSave { v } | Op::ShadowPop { tok: v } | Op::ShadowPeek { tok: v } => rw_val(v, f, t),
     }
 }
 
@@ -3449,6 +3475,42 @@ fn spill_live_across_calls(
         let mut rewrites: Vec<(u32, u32)> = Vec::with_capacity(to_spill.len());
 
         for v in to_spill {
+            // NOTE (T2, 2026-12-24): the hardware shadow-bank spill (SAVE+POP,
+            // 1+1 B-unit words, no memory-slot words) is implemented behind
+            // this switch; the st/ld pair is kept while the cert divergence at
+            // the producer sites is isolated (ISA-PROMOTION-TICKETS T2 v4).
+            // Legality notes for the shadow spill: the shadow slot of register
+            // d is clobbered ONLY by an f6 SAVE word on d; no k42 subroutine
+            // body emits f6 words (ext 0x5000/0x6000 bodies are bypass-gated
+            // FALSE), so callee bodies cannot disturb a pending shadow slot.
+            let use_shadow_spill = false;
+            if use_shadow_spill {
+                let save_val = ValueId(*next_val);
+                *next_val += 1;
+                let save_id = InstId(*next_inst);
+                *next_inst += 1;
+                pre_stores.push(Inst {
+                    id: save_id,
+                    results: vec![save_val],
+                    pred: None,
+                    op: Op::ShadowSave { v: ValueId(v) },
+                    origin: None,
+                });
+
+                let reload_val = ValueId(*next_val);
+                *next_val += 1;
+                let ld_id = InstId(*next_inst);
+                *next_inst += 1;
+                post_loads.push(Inst {
+                    id: ld_id,
+                    results: vec![reload_val],
+                    pred: None,
+                    op: Op::ShadowPop { tok: save_val },
+                    origin: None,
+                });
+                rewrites.push((v, reload_val.0));
+                continue;
+            }
             let slot = scratch_alloc.alloc().ok_or(ExportError::OutOfScratchSlots {
                 block: blk.id,
                 value_id: v,

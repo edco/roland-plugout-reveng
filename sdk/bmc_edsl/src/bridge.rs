@@ -297,6 +297,16 @@ pub enum OpKind {
     Ceil,
     ReadF5,
     AddHMod512,
+    /// `f6 rD, r0`: shadow-bank SAVE (pre-bundle snapshot of register D).
+    ShadowSave,
+    /// `f6 rD, r1`: shadow-bank POP (restore register D from shadow, clear).
+    ShadowPop,
+    /// `f6 rD, r2`: shadow-bank PEEK (restore register D from shadow, keep).
+    ShadowPeek,
+    /// `f6 rD, rY` Y=3..7: measured NO-OP marker form (vol2 §6, corpus: 24..251
+    /// words per selector across 47+ segments). 1 B-unit word, no architectural
+    /// effect; the result is an unused placeholder so D has an allocation target.
+    ShadowNoop,
     LoadDirect,
     StoreDirect,
     LoadIndexed,
@@ -329,7 +339,8 @@ impl OpKind {
         Self::PhClamp, Self::PhWrap, Self::PhTri, Self::PhMod2, Self::PhNeg,
         Self::DivSeed, Self::RecipSeed, Self::SqrtSplit, Self::ExpSplit, Self::Log2Split,
         Self::AtanhSplit, Self::Sign, Self::Floor, Self::Ceil, Self::ReadF5,
-        Self::AddHMod512, Self::LoadDirect, Self::StoreDirect, Self::LoadIndexed,
+        Self::AddHMod512, Self::ShadowSave, Self::ShadowPop, Self::ShadowPeek, Self::ShadowNoop,
+        Self::LoadDirect, Self::StoreDirect, Self::LoadIndexed,
         Self::StoreIndexed, Self::LoadRegIndirect, Self::StoreRegIndirect, Self::SetHReg,
         Self::TapRequest, Self::Dsp6EnvWrite, Self::Cmp, Self::SetFlags,
     ];
@@ -361,6 +372,12 @@ impl OpKind {
                 OpSig { inputs: Some(1), outputs: 3, takes_ref_slot: None }
             }
             Self::ReadF5 => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: None },
+            Self::ShadowSave => OpSig { inputs: Some(1), outputs: 1, takes_ref_slot: None },
+            // POP/PEEK take the SAVE token as a `dest_read(D)` operand: the
+            // rmw pair pins the restored value to the SAME physical register
+            // the SAVE snapshotted (the shadow slot is indexed by that register).
+            Self::ShadowPop | Self::ShadowPeek => OpSig { inputs: Some(1), outputs: 1, takes_ref_slot: None },
+            Self::ShadowNoop => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: None },
             Self::LoadDirect => OpSig { inputs: None, outputs: 1, takes_ref_slot: None },
             Self::StoreDirect => OpSig { inputs: None, outputs: 0, takes_ref_slot: None },
             Self::LoadIndexed => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: Some(false) },

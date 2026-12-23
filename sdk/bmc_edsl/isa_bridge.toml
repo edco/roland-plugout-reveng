@@ -717,10 +717,70 @@ outputs = [{ to = "field", name = "D" }]
 [[rules]]
 family = "f_words"
 mnemonic = "f6"
+# Y field 8..15 = the h-domain form `rD <- (rD + h(Y-8)) mod 512` (spec 6.3/6.4,
+# `f6c..f6f`). The Y=0..7 SHADOW-BANK forms are separate rules below
+# (measured 2026-12-21; program-level live 2026-12-24, k42_cert A/B).
+[rules.selector]
+when_cmp = { Y = "ge8" }
 [rules.action]
 kind = "map"
 op = "add_h_mod512"
 inputs = [{ from = "dest_read", field = "D" }]
+outputs = [{ to = "field", name = "D" }]
+
+# ---------------------------------------------------------------------------
+# f6 shadow bank (isa.json f_words, measured 2026-12-21 live DSP5 +
+# program-level A/B 2026-12-24). Per-register shadow storage; unit B, 1 word.
+#   Y=0 SAVE: shadow[d] <- pre-bundle r[d]  (r[d] unchanged)
+#   Y=1 POP:  r[d] <- shadow[d]; shadow[d] <- 0
+#   Y=2 PEEK: r[d] <- shadow[d]  (shadow kept)
+# Stock seg42 emits 200 of these (all Y=0/1, the position-register save/restore
+# around the mac/mul pairs at 2143/2144/2149/214a/212a/212b/21c0../21f0..).
+# ---------------------------------------------------------------------------
+
+[[rules]]
+family = "f_words"
+mnemonic = "f6"
+[rules.selector]
+when_eq = { Y = 0 }
+[rules.action]
+kind = "map"
+op = "shadow_save"
+inputs = [{ from = "dest_read", field = "D" }]
+outputs = [{ to = "field", name = "D" }]
+
+[[rules]]
+family = "f_words"
+mnemonic = "f6"
+[rules.selector]
+when_eq = { Y = 1 }
+[rules.action]
+kind = "map"
+op = "shadow_pop"
+inputs = [{ from = "dest_read", field = "D" }]
+outputs = [{ to = "field", name = "D" }]
+
+[[rules]]
+family = "f_words"
+mnemonic = "f6"
+[rules.selector]
+when_eq = { Y = 2 }
+[rules.action]
+kind = "map"
+op = "shadow_peek"
+inputs = [{ from = "dest_read", field = "D" }]
+outputs = [{ to = "field", name = "D" }]
+
+[[rules]]
+family = "f_words"
+mnemonic = "f6"
+policy = "both" # Y=3..7: measured no-op shadow-bank form (vol2 §6); emittable marker.
+[rules.selector]
+when_in = { Y = [3, 4, 5, 6, 7] }
+[rules.action]
+kind = "map"
+op = "shadow_noop"
+inputs = []
 outputs = [{ to = "field", name = "D" }]
 
 [[rules]]

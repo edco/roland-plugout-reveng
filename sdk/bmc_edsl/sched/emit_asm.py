@@ -457,6 +457,12 @@ def format_unit_tokens(
         elif mnem == "f5" and fname == "Y":
             # Live-verified DSP2: `f5 rD, -r1` (0xaf59) reads `h5`.
             tokens.append("-r1")
+        elif mnem == "f6" and fname == "Y" and "Y" in nums:
+            # Shadow-bank selectors (law 25, measured 2026-12-21 + program-level
+            # A/B 2026-12-24): literal Y = SAVE(r0)/POP(r1)/PEEK(r2); isa.json
+            # pins the variant by exact `when.Y`, and the operand's raw bits
+            # satisfy the literal field (see asm._variant_for literal matching).
+            tokens.append(f"r{nums['Y']}")
         elif mnem == "f6" and fname == "Y":
             # Live-verified DSP2: `f6 rD, -r7` (0xdf6f) adds `h7`.
             tokens.append("-r7")

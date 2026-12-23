@@ -420,6 +420,17 @@ pub enum Op {
     ReadF5 { y: u8 },
     /// `f6`: `d <- (d + hreg) mod 512`
     AddHMod512 { d: ValueId, hreg: HReg },
+    /// `f6 rD, r0` shadow-bank SAVE: `shadow[d] <- pre-bundle r[d]`; `r[d]` unchanged.
+    /// Result is a token (identity copy of `v`) ordering later `ShadowPop`/`ShadowPeek`.
+    ShadowSave { v: ValueId },
+    /// `f6 rD, r1` shadow-bank POP: `r[d] <- shadow[d]`, `shadow[d] <- 0`. Result = saved value.
+    ShadowPop { tok: ValueId },
+    /// `f6 rD, r2` shadow-bank PEEK: `r[d] <- shadow[d]` (shadow kept). Result = saved value.
+    ShadowPeek { tok: ValueId },
+    /// `f6 rD, rY` Y=3..7: measured NO-OP marker form (vol2 §6; corpus users
+    /// in 47+ segments). 1 B-unit word, no register/memory effect. Result is
+    /// an unused placeholder so the D field has an allocation target.
+    ShadowNoop { y: u8 },
 
     // --- Memory, Hidden Regs, Delay Taps, DSP6 HW ---
     /// `ld`, `ldf`, `ldb5d`: direct bank[offset] load
@@ -661,6 +672,9 @@ impl Op {
             | Self::Floor(x)
             | Self::Ceil(x)
             | Self::AddHMod512 { d: x, .. }
+            | Self::ShadowSave { v: x, .. }
+            | Self::ShadowPop { tok: x, .. }
+            | Self::ShadowPeek { tok: x, .. }
             | Self::LoadRegIndirect { addr: x, .. }
             | Self::TapRequest { addr: x, .. } => val(*x),
             Self::Ldexp { x, exp } => {
@@ -704,6 +718,7 @@ impl Op {
                 }
             }
             Self::ReadF5 { .. }
+            | Self::ShadowNoop { .. }
             | Self::LoadDirect(_)
             | Self::LoadIndexed { .. }
             | Self::SetFlags { src: None, .. }

@@ -619,6 +619,16 @@ impl<H: HardwareHooks> Interpreter<H> {
                 let sum = vals[d.0 as usize].to_q64() + state.hregs[hreg.index()].to_q64();
                 set1!(pack_q64(sum));
             }
+            // Shadow bank (f6 Y=0/1/2, measured 2026-12-21): SSA token identity.
+            // SAVE snapshots `v` into the shadow slot; POP/PEEK deliver the saved
+            // value. The token dependency (ShadowPop/Peek consume SAVE's result)
+            // orders the hardware pop after the hardware save, so the identity
+            // model is faithful: POP/PEEK evaluate to the exact saved word.
+            Op::ShadowSave { v } => set1!(vals[v.0 as usize]),
+            Op::ShadowPop { tok } => set1!(vals[tok.0 as usize]),
+            Op::ShadowPeek { tok } => set1!(vals[tok.0 as usize]),
+            // Y=3..7 marker: no architectural effect; result is the 0 placeholder.
+            Op::ShadowNoop { .. } => set1!(pack_q64(0)),
 
             Op::LoadDirect(MemRef::Fixed(addr)) => set1!(state.read_mem(*addr)),
             Op::LoadDirect(MemRef::Sym { .. }) => {

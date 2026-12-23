@@ -728,6 +728,40 @@ impl KernelBuilder {
         with_ctx(|c| c.stmt_val(StmtOp::AddHMod512(val, hreg)))
     }
 
+    /// `f6 rD, r0` shadow-bank SAVE: hardware stores the PRE-BUNDLE value of the
+    /// register carrying `val` into that register's shadow slot; `r[d]` is left
+    /// unchanged (the co-bundled arithmetic on the same register sees the pre-op
+    /// value). Measured 2026-12-21 (live DSP5, vol2 §6); program-level live
+    /// 2026-12-24 (k42_cert A/B, ISA-PROMOTION-TICKETS T2).
+    /// Returns a token Sig that MUST be passed to `shadow_pop`/`shadow_peek`
+    /// (it carries the SSA dependency that orders the hardware POP after the
+    /// hardware SAVE; its value is the identity of `val`).
+    pub fn shadow_save(&mut self, val: Sig) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::ShadowSave(val)))
+    }
+
+    /// `f6 rD, r1` shadow-bank POP: restores the shadow slot of the register
+    /// carrying `saved` (the `shadow_save` handle value) and CLEARS the slot.
+    /// 1 word, unit B — hardware register save/restore at add cost.
+    pub fn shadow_pop(&mut self, saved: Sig) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::ShadowPop(saved)))
+    }
+
+    /// `f6 rD, r2` shadow-bank PEEK: restores the shadow slot WITHOUT clearing it.
+    pub fn shadow_peek(&mut self, saved: Sig) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::ShadowPeek(saved)))
+    }
+
+    /// `f6 rD, rY` (Y=3..7) shadow-bank NO-OP marker: measured no architectural
+    /// effect (vol2 §6), 1 B-unit word. Stock uses these forms (corpus census:
+    /// Y=4 ×82/42 segs, Y=5 ×251/21 segs, Y=6 ×74/41 segs, Y=7 ×93/41 segs);
+    /// emission parity requires a producer, so this builder exposes them.
+    /// The result is an unused placeholder value (identity of 0).
+    pub fn shadow_noop(&mut self, y: u8) -> Sig {
+        assert!((3..=7).contains(&y), "shadow_noop Y must be 3..7");
+        with_ctx(|c| c.stmt_val(StmtOp::ShadowNoop(y)))
+    }
+
     pub fn delay_tap1(&mut self, hreg: HReg, addr: Sig) -> Sig {
         with_ctx(|c| {
             c.stmt_void(None, StmtOp::SetHReg(hreg, Sig::ZERO));
@@ -1092,6 +1126,14 @@ enum StmtOp {
     StoreRegIndirect(MemBank, Sig, Sig),
     ReadF5(u8),
     AddHMod512(Sig, HReg),
+    /// `f6 rD, r0` shadow SAVE (result = ordering token, identity of input).
+    ShadowSave(Sig),
+    /// `f6 rD, r1` shadow POP (input = `shadow_save` token).
+    ShadowPop(Sig),
+    /// `f6 rD, r2` shadow PEEK (input = `shadow_save` token).
+    ShadowPeek(Sig),
+    /// `f6 rD, rY` Y=3..7 shadow no-op marker (result = unused placeholder).
+    ShadowNoop(u8),
     SetHReg(HReg, Sig),
     TapRequest(Sig, HReg, TapWidth),
     Dsp6EnvWrite(u8, u8, Sig),
@@ -1474,6 +1516,7 @@ impl Lowerer {
                 match &st.op {
                     StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x, _)
                     | StmtOp::LoadRegIndirect(_, x) | StmtOp::AddHMod512(x, _)
+                    | StmtOp::ShadowSave(x) | StmtOp::ShadowPop(x) | StmtOp::ShadowPeek(x)
                     | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
                     | StmtOp::Dsp6EnvWrite(_, _, x) | StmtOp::Frexp(x) | StmtOp::RecipSeed(x)
                     | StmtOp::SqrtSplit(x) | StmtOp::ExpSplit(x) | StmtOp::Log2Split(x) => mark(b, *x),
@@ -1487,6 +1530,7 @@ impl Lowerer {
                     StmtOp::LoadDirect(_)
                     | StmtOp::LoadIndexed(..)
                     | StmtOp::ReadF5(_)
+                    | StmtOp::ShadowNoop(_)
                     | StmtOp::SetFlags(_)
                     | StmtOp::Cond(..)
                     | StmtOp::TailCall(_) => {}
@@ -1522,6 +1566,10 @@ impl Lowerer {
             StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: Operand::Val(self.lower_val(v)) } }
             StmtOp::ReadF5(y) => Op::ReadF5 { y: *y },
             StmtOp::AddHMod512(x, h) => { let (x, h) = (*x, *h); Op::AddHMod512 { d: self.lower_val(x), hreg: h } }
+            StmtOp::ShadowSave(x) => { let x = *x; Op::ShadowSave { v: self.lower_val(x) } }
+            StmtOp::ShadowPop(x) => { let x = *x; Op::ShadowPop { tok: self.lower_val(x) } }
+            StmtOp::ShadowPeek(x) => { let x = *x; Op::ShadowPeek { tok: self.lower_val(x) } }
+            StmtOp::ShadowNoop(y) => Op::ShadowNoop { y: *y },
             StmtOp::SetHReg(h, v) => { let (h, v) = (*h, *v); Op::SetHReg { hreg: h, val: self.lower_operand(v) } }
             StmtOp::TapRequest(a, h, w) => { let (a, h, w) = (*a, *h, *w); Op::TapRequest { addr: self.lower_val(a), dest_hreg: h, width: w, aux: 0 } }
             StmtOp::Dsp6EnvWrite(ch, r, v) => { let (ch, r, v) = (*ch, *r, *v); Op::Dsp6EnvWrite { channel: ch, reg: r, val: self.lower_operand(v) } }

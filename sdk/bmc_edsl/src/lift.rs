@@ -407,8 +407,13 @@ impl<'a> Lifter<'a> {
                             deferred_setflags.push((unit, mapping));
                         }
                         Some(BridgeAction::Map(mapping))
-                            if mapping.op == OpKind::AddHMod512
-                                && matches!(unit.fields.get("Y"), Some(DecodedOperand::Number { value }) if *value < 8) =>
+                            if matches!(
+                                mapping.op,
+                                OpKind::ShadowSave
+                                    | OpKind::ShadowPop
+                                    | OpKind::ShadowPeek
+                                    | OpKind::ShadowNoop
+                            ) =>
                         {
                             // DSP5-proven `f6` shadow-register law (`{8+d}f6Y`, Y=0..7):
                             //   Y=0: save shadow[d] <- pre-bundle r[d]
@@ -455,6 +460,12 @@ impl<'a> Lifter<'a> {
                                         0,
                                         origin,
                                     ));
+                                }
+                                // Y=3..7: measured no-op marker (vol2 §6; corpus
+                                // users in 47+ segments). Result is the zero
+                                // placeholder; no register/shadow effect.
+                                3..=7 => {
+                                    slot_outcomes.insert(unit.unit_slot, SlotOutcome::Value(zero_val));
                                 }
                                 _ => {}
                             }
@@ -826,6 +837,31 @@ impl<'a> Lifter<'a> {
             OpKind::AddH => Op::AddH { a: ops[0], b: ops[1], hreg: req_hreg(bundle, unit, a.hreg)? },
             OpKind::Mul => Op::Mul(ops[0], ops[1]),
             OpKind::Mad => Op::Mad { mul_a: ops[0], mul_b: ops[1], addend: ops[2], sub_prod: a.sub_prod },
+            // Shadow forms are lifted by the bundle-scope shadow model above
+            // (pre-bundle snapshot registers); single-op lifting is unreachable.
+            OpKind::ShadowSave => Op::ShadowSave { v: self.expect_val(blk, ops[0]) },
+            // Y=3..7 marker: single-op lift reads the literal Y selector.
+            OpKind::ShadowNoop => {
+                let y = match unit.fields.get("Y") {
+                    Some(DecodedOperand::Number { value }) => (*value & 0xf) as u8,
+                    _ => return Err(LiftError::MissingField {
+                        bundle: bundle.bundle_index,
+                        slot: unit.unit_slot,
+                        mnemonic: unit.mnemonic.clone(),
+                        field: "Y".into(),
+                    }),
+                };
+                Op::ShadowNoop { y }
+            }
+            OpKind::ShadowPop | OpKind::ShadowPeek => {
+                return Err(LiftError::BadOperandKind {
+                    bundle: bundle.bundle_index,
+                    slot: unit.unit_slot,
+                    mnemonic: unit.mnemonic.clone(),
+                    field: "D".into(),
+                    expected: "shadow forms lift via the bundle-scope shadow model",
+                });
+            }
             // Law 14 (probe P4): rule input order [X, dest_read(D), Y].
             OpKind::Ymacd => Op::Ymacd { x: ops[0], y: ops[2], d: ops[1] },
             OpKind::Newton => Op::Newton {

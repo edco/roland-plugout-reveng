@@ -278,6 +278,127 @@ fn law14_ymacd_single_destination_semantics() {
 }
 
 // ---------------------------------------------------------------------------
+// Law 25: `f6 rD, r0/r1/r2` = per-register SHADOW BANK.
+// Measured 2026-12-21 (live DSP5, vol2 §6, verified across r0/r1/r4/r5):
+//   Y=0 SAVE `shadow[d] <- pre-bundle r[d]` (r[d] unchanged, co-bundled
+//       arithmetic sees the pre-op value);
+//   Y=1 POP  `r[d] <- shadow[d]; shadow[d] <- 0`;
+//   Y=2 PEEK `r[d] <- shadow[d]` (shadow kept); Y=3..7 no-op.
+// PROGRAM-LEVEL LIVE 2026-12-24: stock:42 with all 200 f6 words (all
+// Y=0/1 sites) patched to the f7 no-op diverges at the ring position/state
+// checkpoints (k42_cert.py A/B, 8 cells); identical-words control 0/115.
+// Stock seg42 uses these as 1-word register save/restore (unit B) around
+// the mac/mul pairs on the 2143/2144/2149/214a/212a/212b/21c0../21f0..
+// position/state registers.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law25_f6_shadow_bank_save_pop_peek() {
+    let mut pk = ProbeKernel::new("law25_f6_shadow");
+    let a = pk.ld(0x0300); // 0.5
+    let tok = pk.push(Op::ShadowSave { v: a })[0]; // SAVE (token = identity)
+    let pop = pk.push(Op::ShadowPop { tok })[0];
+    let peek = pk.push(Op::ShadowPeek { tok })[0];
+    pk.st(0x0010, tok); // token passes the value through unchanged
+    pk.st(0x0020, pop); // POP delivers the saved word
+    pk.st(0x0030, peek); // PEEK delivers it again (shadow kept)
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0300 },
+        w(0.5),
+    );
+    interp.step(&k, &mut state).expect("shadow bank kernel must run");
+    for off in [0x0010u16, 0x0020, 0x0030] {
+        assert_eq!(
+            bank1(&state, off),
+            w(0.5),
+            "shadow bank: token/POP/PEEK all deliver the exact saved word (0.5), cell {off:#06x}"
+        );
+    }
+
+    // Emission path: the scheduler must emit the real f6 words (Y=0/1/2),
+    // not mov/add stand-ins.
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export shadow bank kernel");
+    let emitted = run_py_pipeline("law25_f6_shadow", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+    assert!(
+        asm_src.contains("f6 r") && asm_src.contains(", r0")
+            && asm_src.contains(", r1") && asm_src.contains(", r2"),
+        "emitted asm must contain f6 SAVE(r0)/POP(r1)/PEEK(r2) words:\n{asm_src}"
+    );
+    // Word-level: f6 words = (8+d)<<12 | f6 nibble (0x0f60) | Y.
+    let words: Vec<u32> = serde_json::from_value(emitted["words"].clone())
+        .expect("emitted words array");
+    let f6s: Vec<u32> = words
+        .into_iter()
+        .filter(|wd| (wd & 0x0ff0) == 0x0f60)
+        .collect();
+    let ys: Vec<u32> = f6s.iter().map(|wd| wd & 0xf).collect();
+    assert_eq!(ys.len(), 3, "three f6 words (SAVE+POP+PEEK) must be emitted");
+    assert_eq!(ys, vec![0, 1, 2], "f6 Y selectors = SAVE(0), POP(1), PEEK(2)");
+}
+
+// ---------------------------------------------------------------------------
+// Law 25b: `f6 rD, rY` Y=3..7 is a measured NO-OP marker form (vol2 §6),
+// stock-used across the corpus (Y=4 ×82, Y=5 ×251, Y=6 ×74, Y=7 ×93 words).
+// Emission-parity pin (Hard Rule 9): the builder offers it, and the scheduler
+// emits the exact words with the literal Y selector.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law25b_f6_shadow_noop_marker_y3_y7() {
+    let mut pk = ProbeKernel::new("law25b_f6_noop");
+    let a = pk.ld(0x0300); // 0.5
+    let n4 = pk.push(Op::ShadowNoop { y: 4 })[0];
+    let n7 = pk.push(Op::ShadowNoop { y: 7 })[0];
+    pk.st(0x0010, a);   // value untouched by the markers
+    pk.st(0x0020, n4);  // marker results are placeholders (0)
+    pk.st(0x0030, n7);
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0300 },
+        w(0.5),
+    );
+    interp.step(&k, &mut state).expect("noop-marker kernel must run");
+    assert_eq!(bank1(&state, 0x0010), w(0.5), "Y=3..7 markers must not disturb live values");
+
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export noop-marker kernel");
+    let emitted = run_py_pipeline("law25b_f6_noop", &exported, &isa_path, "auto");
+    let words: Vec<u32> = serde_json::from_value(emitted["words"].clone())
+        .expect("emitted words array");
+    let ys: Vec<u32> = words
+        .into_iter()
+        .filter(|wd| (wd & 0x0ff0) == 0x0f60)
+        .map(|wd| wd & 0xf)
+        .collect();
+    assert_eq!(ys, vec![4, 7], "f6 marker words with literal Y=4 and Y=7 selectors");
+}
+
+// ---------------------------------------------------------------------------
 // Law 16 / P2 + P5: `bic rD, rX, #imm` -> `rD <- imm`, rX shadow, Y untouched.
 // ---------------------------------------------------------------------------
 

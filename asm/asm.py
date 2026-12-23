@@ -494,6 +494,16 @@ class Assembler:
                     ok = kind not in IMM_ONLY_KINDS
                 if not ok:
                     break
+                # Literal field/when discriminators: a variant whose field spec
+                # pins this operand to a literal raw value (int, `{"in": [...]}`,
+                # or a `when` bound like {"ge": 8}) only matches operands whose
+                # raw encoding equals/respects that literal. This disambiguates
+                # same-mnemonic variants (e.g. the `f6` shadow-bank selectors
+                # Y=0/1/2 vs the h-domain Y>=8, law 25, measured 2026-12-21).
+                if ok and not given.strip().startswith("#"):
+                    ok = self._literal_accepts(v, name, given)
+                if not ok:
+                    break
             if ok:
                 return v
         # no variant agrees: report the operand count of the first one
@@ -503,6 +513,73 @@ class Assembler:
             raise AsmError(lineno, "%s takes %d operand(s) (%s), %d given"
                            % (mnemonic, len(shown), ", ".join(shown), len(raw_ops)), token)
         raise AsmError(lineno, "%s: no variant takes these operands" % mnemonic, token)
+
+    def _literal_accepts(self, variant, name, given):
+        """True if the operand `given` is compatible with the variant's literal
+        constraints on field `name` (int fields / `{"in": [...]}` / when bounds)."""
+        import re as _re
+        fields = getattr(variant, "fields", {}) or {}
+        fspec = fields.get(name)
+        when = getattr(variant, "when", {}) or {}
+        wspec = when.get(name)
+        # raw integer value of the written operand (register text -> field bits)
+        txt = given.strip()
+        try:
+            neg = txt.startswith("-")
+            body = txt[1:] if neg else txt
+            base = None
+            if _re.fullmatch(r"[rR]\d+", body):
+                base = int(body[1:])
+            elif _re.fullmatch(r"\d+", body):
+                base = int(body)
+            if base is None:
+                return True  # not a plain numeric/register operand: kind checks suffice
+        except ValueError:
+            return True
+
+        def _accepts(spec, raw_eff: int) -> bool:
+            if isinstance(spec, int):
+                return raw_eff == spec
+            if isinstance(spec, dict):
+                if "in" in spec and raw_eff not in spec["in"]:
+                    return False
+                if "ge" in spec and raw_eff < spec["ge"]:
+                    return False
+                if "lt" in spec and raw_eff >= spec["lt"]:
+                    return False
+            return True
+
+        # Field encodings like the f-family `D` = `{"from": "D", "add": 8}`:
+        # the source writes the DISPLAYED register (r0 = field value 8), so
+        # constraints (e.g. `when.D >= 8`) are on the RAW field bits.
+        add = fspec.get("add", 0) if isinstance(fspec, dict) else 0
+        # Interpret the operand's leading `-` (field bit 3): it is part of the
+        # field VALUE (f-family selector, `f6f` = `-r7` = 15) exactly when the
+        # variant demands bit 3 (`when.Y >= 8`, e.g. `ph_clamp`, `f6c..f6f`);
+        # otherwise it is plain negation of the register value (`ph_tri r4, r0, -r4`).
+        for spec in (fspec, wspec):
+            if spec is None:
+                continue
+            reg = base + add
+            sel = (base | 8) + add if neg else reg
+            # f-family Y is a pure 4-bit selector: the leading `-` is bit 3 of
+            # the VALUE (`f6f` = `-r7` = 15), never negation. Forbid the
+            # "plain register" reading for a negated f-family Y operand.
+            f_family_sel_only = (
+                neg and name == "Y"
+                and getattr(getattr(variant, "form", None), "name", "") == "f_words"
+            )
+            sel_ok = _accepts(spec, sel)
+            if sel_ok and isinstance(spec, dict) and spec.get("ge", 0) >= 8:
+                return True  # bit-3-as-selector reading satisfies a >=8 constraint
+            if sel_ok and not (isinstance(spec, dict) and spec.get("lt", 99) <= 8):
+                return True  # selector reading satisfies literal/in/ge constraints
+            if f_family_sel_only:
+                return False
+            if _accepts(spec, reg):
+                continue  # negation reading satisfies it: keep checking other specs
+            return False
+        return True
 
     def _arg(self, lineno, variant, name, given, token):
         kind = variant.kinds.get(name) or variant.form.kinds.get(name)

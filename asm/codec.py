@@ -258,6 +258,17 @@ def encode(form, variant, args):
                 # stays zero (the assembler restores the original value from a
                 # `.free` directive when re-assembling a disassembled line)
                 continue
+            if "in" in src or "ge" in src or "lt" in src:
+                # selector-constraint spec (e.g. the `f6` shadow-bank markers
+                # `Y: {"in": [3,4,5,6,7]}`, law 25): the operand's raw value IS
+                # the field value; `_variant_for` already proved it respects
+                # the constraint, so write the operand number into the field.
+                arg = named.get(fname)
+                if arg is None:
+                    raise CodecError("%s: selector field %r needs operand %r"
+                                     % (variant.mnemonic, fname, fname))
+                words = _write(form, words, fname, arg.number())
+                continue
             if "from" in src:
                 arg = named.get(src["from"])
                 if arg is None:
