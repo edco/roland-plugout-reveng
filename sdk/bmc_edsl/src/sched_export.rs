@@ -189,6 +189,12 @@ pub struct ExportConfig {
     /// Enable pre-scheduling register-pressure reduction (Stage A remat + Stage B spill).
     /// Set `false` for `--no-spill` strict mode.
     pub allow_spill: bool,
+    /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
+    /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
+    /// addresses per block (threshold >= 6 sites) via `mov` copies where no
+    /// aliasing store intervenes (same legality law as `sink_readonly_loads`).
+    /// 0 = disabled.
+    pub fixed_load_dedup_cap: usize,
     /// Physical register budget (default 8 for `r0..r7`).
     pub max_live_regs: usize,
     /// Optional pre-allocated free scratch addresses (Bank 1 or non-ring Bank 0).
@@ -243,6 +249,7 @@ impl Default for ExportConfig {
             allow_mad_on_mac: true,
             preserve_imm_widths: false,
             allow_spill: true,
+            fixed_load_dedup_cap: 0,
             max_live_regs: 8,
             scratch_pool: Vec::new(),
             legalize_unmatched_mac: true,
@@ -374,6 +381,11 @@ pub fn export_kernel_bundle(
             &mut next_val,
             &mut next_inst,
         );
+
+        // 1a''. Phase-4 lever: capped fixed-cell load dedup (k42 census: top
+        // cells re-loaded 17-34x per unrolled program; cap bounds the added
+        // register pressure). No-op when cap = 0 (default).
+        dedup_fixed_cell_loads(&mut work.blocks[bi], cfg.fixed_load_dedup_cap, 6);
 
         // 1b. Sink unmodified LoadDirects right before their first consumer to cut register pressure.
         sink_readonly_loads(&mut work.blocks[bi], &live_out);
@@ -3432,6 +3444,82 @@ fn reduce_register_pressure(
 /// Sink pure `LoadDirect` instructions immediately before their first consumer whenever
 /// no aliasing store intervenes. Single backward pass (O(N), guaranteed to terminate with
 /// no ping-pong when two loads feed the same consumer).
+/// Phase-4 lever (2026-12-24): reuse ONE load of the top-`cap` most-reloaded
+/// fixed addresses per block. Each later load of that address becomes
+/// `mov rD, master` - M-port traffic drops, register pressure rises by ONE
+/// carried value per deduped address (the cap bounds it). Legality: the
+/// master may serve a consumer only if no store to that address, no store to
+/// the address's bank, and no call/opaque barrier intervenes (the store-alias
+/// law `sink_readonly_loads` already enforces). Runs BEFORE
+/// `sink_readonly_loads`, which sinks the master to the first remaining load.
+fn dedup_fixed_cell_loads(blk: &mut Block, cap: usize, threshold: u32) {
+    if cap == 0 {
+        return;
+    }
+    let mut counts: BTreeMap<(MemBank, u16), u32> = BTreeMap::new();
+    for inst in &blk.insts {
+        if let Op::LoadDirect(MemRef::Fixed(a)) = &inst.op {
+            *counts.entry((a.bank, a.offset)).and_modify(|c| *c += 1).or_insert(1);
+        }
+    }
+    let mut hot: Vec<((MemBank, u16), u32)> = counts
+        .into_iter()
+        .filter(|(_, c)| *c >= threshold)
+        .collect();
+    hot.sort_by_key(|((bank, off), c)| (std::cmp::Reverse(*c), *bank as u8, *off));
+    if std::env::var("DSP_LD_DEDUP_DEBUG").is_ok() {
+        eprintln!("dedup: block {} hot cells (>= {}): {:?}", blk.id.0, threshold, hot);
+    }
+    let hot: Vec<(MemBank, u16)> = hot.into_iter().take(cap).map(|((b, o), _)| (b, o)).collect();
+
+    for (bank, addr_id) in &hot {
+        let mut master: Option<u32> = None; // result value of the live master load
+        for j in 0..blk.insts.len() {
+            let op = &blk.insts[j].op;
+            // Barrier check first: any store/opaque op may invalidate the cell.
+            if !matches!(op, Op::LoadDirect(MemRef::Fixed(a))
+                         if a.bank == *bank && a.offset == *addr_id) {
+                let barrier = match op {
+                    Op::StoreDirect { addr: sa, .. } => match sa {
+                        MemRef::Fixed(x) => x.bank == *bank && x.offset == *addr_id,
+                        MemRef::Sym { .. } => true,
+                    },
+                    Op::StoreIndexed { bank: sb, .. } | Op::StoreRegIndirect { bank: sb, .. } => {
+                        sb == bank
+                    }
+                    Op::TapRequest { .. } => *bank == MemBank::Bank2,
+                    Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. }
+                    | Op::Ret { .. } | Op::Opaque { .. } => true,
+                    _ => false,
+                };
+                if barrier {
+                    master = None;
+                }
+                continue;
+            }
+            let eligible = blk.insts[j].pred.is_none() && blk.insts[j].results.len() == 1;
+            if !eligible {
+                // A predicated/multi-result load of the SAME cell is a READ,
+                // not a write: it never invalidates the master; it is simply
+                // not rewritable, so leave the chain intact and skip it.
+                continue;
+            }
+            match master {
+                Some(v) => {
+                    let res = blk.insts[j].results[0];
+                    blk.insts[j].op = Op::Mov(Operand::Val(ValueId(v)));
+                    blk.insts[j].results = vec![res];
+                }
+                None => {
+                    master = Some(blk.insts[j].results[0].0);
+                }
+            }
+        }
+    }
+}
+
+/// Sink unmodified `LoadDirect`s on fixed read-only cells right before their
+/// first consumer (register-pressure cut; store-alias law enforced).
 fn sink_readonly_loads(blk: &mut Block, live_out: &BTreeSet<u32>) {
     let n = blk.insts.len();
     for i in (0..n).rev() {
