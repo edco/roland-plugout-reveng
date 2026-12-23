@@ -792,14 +792,17 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
         .collect();
     assert_eq!(b2idx.len(), 2, "two indexed Bank-2 stores expected");
     let (idx1, idx2) = (b2idx[0], b2idx[1]);
-    // Direct Bank-2 ld/st lower to plain `ld`/`st` candidates.
+    // Direct Bank-2 ld/st lower to slot-form `ld`/`st` PLUS the promoted
+    // mode-0xff alias `ldf`/`stf` (T1, 2026-12-24: DSP5-verified same access).
     let direct: Vec<u32> = blk
         .insts
         .iter()
         .filter(|i| {
             i.mem_bank == Some(2)
-                && i.candidates.len() == 1
-                && matches!(i.candidates[0].mnemonic.as_str(), "ld" | "st")
+                && i.candidates.len() == 2
+                && i.candidates
+                    .iter()
+                    .all(|c| matches!(c.mnemonic.as_str(), "ld" | "st" | "ldf" | "stf"))
         })
         .map(|i| i.inst_id)
         .collect();

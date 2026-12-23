@@ -1537,11 +1537,17 @@ fn enumerate_candidates(
         Op::AddHMod512 { d, .. } => match_op_rules(block, inst, OpKind::AddHMod512, &[Operand::Val(*d)], &inst.results, poked_imms, rules, cfg, false),
         Op::LoadDirect(r) => {
             ensure_fixed_memref(block, inst.id, *r)?;
-            match_op_rules(block, inst, OpKind::LoadDirect, &[], &inst.results, poked_imms, rules, cfg, false)
+            let mut cands =
+                match_op_rules(block, inst, OpKind::LoadDirect, &[], &inst.results, poked_imms, rules, cfg, false)?;
+            prune_slot_form_when_fixed(&mut cands);
+            Ok(cands)
         }
         Op::StoreDirect { addr, val } => {
             ensure_fixed_memref(block, inst.id, *addr)?;
-            match_op_rules(block, inst, OpKind::StoreDirect, &[*val], &[], poked_imms, rules, cfg, false)
+            let mut cands =
+                match_op_rules(block, inst, OpKind::StoreDirect, &[*val], &[], poked_imms, rules, cfg, false)?;
+            prune_slot_form_when_fixed(&mut cands);
+            Ok(cands)
         }
         Op::LoadIndexed { .. } => match_op_rules(block, inst, OpKind::LoadIndexed, &[], &inst.results, poked_imms, rules, cfg, false),
         Op::StoreIndexed { val, .. } => match_op_rules(block, inst, OpKind::StoreIndexed, &[*val], &[], poked_imms, rules, cfg, false),
@@ -1978,6 +1984,20 @@ fn width_from_bits(bits: u8) -> Option<ImmWidth> {
         24 => Some(ImmWidth::Imm24),
         32 => Some(ImmWidth::Imm32),
         _ => None,
+    }
+}
+
+/// Slot-form direct transfers (`ld`/`st`/`ldf`/`stf` with a 16-bit `[ref]`
+/// slot word) cost the SAME T unit as a compact fixed-address encoding
+/// (`ldb5d`/`stb5d`…) PLUS one slot word and one ref slot
+/// (`slot_words = n_mac + n_jmp + n_ref`, cpsat_sched.py), so whenever a
+/// fixed-address encoding exists for the access, every slot-form candidate
+/// is strictly dominated. Offering both lets cpsat pick the slot form on
+/// ties and evict the compact encoding (e2e_dpc_ldb5d regression 2026-12-24
+/// when `ldf`/`stf` were promoted to `both`). Prune the dominated ones.
+fn prune_slot_form_when_fixed(cands: &mut Vec<CandidateJson>) {
+    if cands.iter().any(|c| !c.uses_ref) {
+        cands.retain(|c| !c.uses_ref);
     }
 }
 

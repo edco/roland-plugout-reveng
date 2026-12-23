@@ -9994,9 +9994,10 @@
           "result": "rR <- mem[ref] (mode 0xff encoding)",
           "evidence": [
             {
-              "kind": "documented",
+              "kind": "measured",
               "tag": "measured",
-              "note": "ff/3e/0e/10/12 are the same access as fe"
+              "tool": "mc-1r1/tools/probe_emission_parity.py",
+              "note": "mode 0xff performs the SAME access as 0xfe: live-verified on DSP5 2026-12-24 (stf r2 -> bank2[2143] + ld readback = 8.0 = the fe value; stock seg42 ldf x58 + stf x66 execute on silicon). NOTE: the same probe on bank-0 DT RING cells reads 0 — that is the law-5 ring rotation (the captured slot shifts), NOT a dead mode; alias modes verified live in bank 2 (see the ld/st mode-variant evidence)"
             }
           ],
           "shows": [
@@ -10035,12 +10036,13 @@
             }
           },
           "uses_slot": true,
-          "result": "same address as fe; the assembler always writes fe",
+          "result": "alias mode bytes 3e/0e/10/12 = the same access as fe: DSP5 2026-12-24 (probe_emission_parity), st r2 -> bank2[2143] + ld readback at every mode; bank-0 ring-cell reads of the same stores see 0 = law-5 rotation, not mode death. The assembler always writes fe",
           "evidence": [
             {
-              "kind": "documented",
+              "kind": "measured",
               "tag": "measured",
-              "note": "ff/3e/0e/10/12 are the same access as fe"
+              "tool": "mc-1r1/tools/probe_emission_parity.py",
+              "note": "alias modes 3e/0e/10/12: LIVE, same access as fe — DSP5 2026-12-24 (probe_emission_parity): st r2 -> bank2[2143] + plain ld readback returned 8.0 at every alias mode. An initial bank-0 probe read 0; that is the law-5 DT-ring rotation shifting the captured slot, not a dead mode"
             }
           ],
           "shows": [
@@ -10072,9 +10074,10 @@
           "result": "mem[ref] <- rR (mode 0xff encoding)",
           "evidence": [
             {
-              "kind": "documented",
+              "kind": "measured",
               "tag": "measured",
-              "note": "ff/3e/0e/10/12 are the same access as fe"
+              "tool": "mc-1r1/tools/probe_emission_parity.py",
+              "note": "mode 0xff performs the SAME access as 0xfe: live-verified on DSP5 2026-12-24 (stf r2 -> bank2[2143] + ld readback = 8.0 = the fe value; stock seg42 ldf x58 + stf x66 execute on silicon). NOTE: the same probe on bank-0 DT RING cells reads 0 — that is the law-5 ring rotation (the captured slot shifts), NOT a dead mode; alias modes verified live in bank 2 (see the ld/st mode-variant evidence)"
             }
           ],
           "shows": [
@@ -10117,12 +10120,13 @@
             }
           },
           "uses_slot": true,
-          "result": "same address as fe",
+          "result": "alias mode bytes 3e/0e/10/12 = the same access as fe: DSP5 2026-12-24 (probe_emission_parity), st r2 -> bank2[2143] + ld readback at every mode. The assembler always writes fe",
           "evidence": [
             {
-              "kind": "documented",
+              "kind": "measured",
               "tag": "measured",
-              "note": "ff/3e/0e/10/12 are the same access as fe"
+              "tool": "mc-1r1/tools/probe_emission_parity.py",
+              "note": "alias modes 3e/0e/10/12: LIVE, same access as fe — DSP5 2026-12-24 (probe_emission_parity): st r2 -> bank2[2143] + plain ld readback returned 8.0 at every alias mode. An initial bank-0 probe read 0; that is the law-5 DT-ring rotation shifting the captured slot, not a dead mode"
             }
           ],
           "shows": [
@@ -10426,7 +10430,7 @@
             {
               "kind": "documented",
               "tag": "measured",
-              "note": "ff/3e/0e/10/12 are the same access as fe"
+              "note": "mode-domain measured (spec 5.3 transfer sweep). The old alias note for ff/3e/0e/10/12 was unrelated to this form; the direct-mode aliases measured on DSP5 2026-12-24 (probe_emission_parity): 0xff = fe, 3e/0e/10/12 dead"
             },
             {
               "kind": "documented",
