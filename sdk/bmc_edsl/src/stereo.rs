@@ -48,24 +48,29 @@ impl StereoSig {
         Self([s, s])
     }
     pub fn round(self) -> Self {
-        self.pair_map(|s| s.round())
+        self.map(|s| s.round())
     }
     pub fn abs(self) -> Self {
-        self.pair_map(|s| s.abs())
+        self.map(|s| s.abs())
     }
     pub fn clamp_unit(self) -> Self {
-        self.pair_map(|s| s.clamp_unit())
+        self.map(|s| s.clamp_unit())
     }
     pub fn clamp(self, lo: impl IntoSig, hi: impl IntoSig) -> Self {
         let (lo, hi) = (lo.into_sig(), hi.into_sig());
-        self.pair_map(|s| s.clamp(lo, hi))
+        self.map(|s| s.clamp(lo, hi))
     }
     /// Per-channel unary op: emit both, record the pair link.
-    fn pair_map(self, f: impl Fn(Sig) -> Sig) -> Self {
+    pub fn map(self, f: impl Fn(Sig) -> Sig) -> Self {
         let l = f(self.0[0]);
         let r = f(self.0[1]);
         with_ctx(|c| c.note_stereo_expr_pair(l.node(), r.node()));
         Self([l, r])
+    }
+    /// Exchange channels (`pre * g + pre.swap() * x` cross-mix idiom).
+    /// Pure handle move: emits nothing, records nothing.
+    pub fn swap(self) -> Self {
+        Self([self.0[1], self.0[0]])
     }
 }
 
@@ -151,28 +156,38 @@ impl Cells {
     }
 }
 
-/// A stereo cell pair: L at `base + i`, R at `base + stride + i`, `len`
-/// elements per channel. The stock MC-101 convention `stride = len`
-/// (e.g. the 16-channel bus at `0x2520`/`0x2530`, the biquad state at
-/// `0x0089..0x008c` / `0x008d..0x0090`) is the `at` constructor; coefficient
-/// tables interleave wider (e.g. `0xc127`/`0xc147`, stride 32) and must use
-/// `with_stride` so the layout table stays truthful.
+/// A stereo cell pair run: element `i` lives at L = `base + elem_stride*i`
+/// and R = `base + elem_stride*i + stride`, `len` elements per channel.
+/// The stock MC-101 convention `stride = len, elem_stride = 1` (block form:
+/// L run then R run, e.g. the 16-channel bus at `0x2520`/`0x2530`, the
+/// biquad state at `0x0089..0x008c` / `0x008d..0x0090`) is the `at`
+/// constructor; coefficient tables interleave wider (e.g. `0xc127`/`0xc147`,
+/// stride 32) and must use `with_stride` so the layout table stays truthful.
+/// Fully interleaved pair runs (L,R,L,R... = the seg1458 tap/delay idiom,
+/// e.g. taps `0x03ac..0x03b7`, tank delay `0x402a + 0x0a*b`) use
+/// `interleaved` (`elem_stride = 2, stride = 1`).
 #[derive(Copy, Clone, Debug)]
 pub struct StereoCells {
     pub base: u16,
     pub len: u16,
     pub stride: u16,
+    /// Distance between consecutive element pairs.
+    pub elem_stride: u16,
 }
 impl StereoCells {
     pub const fn at(base: u16, len: u16) -> Self {
-        Self { base, len, stride: len }
+        Self { base, len, stride: len, elem_stride: 1 }
     }
     pub const fn with_stride(base: u16, len: u16, stride: u16) -> Self {
-        Self { base, len, stride }
+        Self { base, len, stride, elem_stride: 1 }
+    }
+    /// Interleaved run of `len` L/R pairs: L at `base + 2i`, R at `base + 2i + 1`.
+    pub const fn interleaved(base: u16, len: u16) -> Self {
+        Self { base, len, stride: 1, elem_stride: 2 }
     }
     /// Stereo cell pairs with no per-channel run (single L/R cell pair).
     pub const fn pair(base: u16) -> Self {
-        Self { base, len: 1, stride: 1 }
+        Self { base, len: 1, stride: 1, elem_stride: 1 }
     }
 }
 
@@ -238,7 +253,7 @@ impl CellsView {
 impl StereoView {
     fn slot_ch(self, ch: usize, i: u16) -> Slot {
         assert!(i < self.desc.len, "StereoView index {i} out of bounds {}", self.desc.len);
-        let off = if ch == 0 { i } else { self.desc.stride + i };
+        let off = self.desc.elem_stride * i + if ch == 0 { 0 } else { self.desc.stride };
         slot_at(self.desc.base + off)
     }
     pub fn get(self, i: u16) -> StereoSig {
@@ -297,12 +312,20 @@ impl StereoCells {
     pub fn contains(self, flat: u16) -> bool {
         self.contains_l(flat) || self.contains_r(flat)
     }
+    pub fn l_at(self, i: u16) -> u16 {
+        self.base + self.elem_stride * i
+    }
+    pub fn r_at(self, i: u16) -> u16 {
+        self.l_at(i) + self.stride
+    }
     pub fn contains_l(self, flat: u16) -> bool {
-        self.base <= flat && flat - self.base < self.len
+        self.len > 0 && flat >= self.base && {
+            let d = flat - self.base;
+            d % self.elem_stride == 0 && d / self.elem_stride < self.len
+        }
     }
     pub fn contains_r(self, flat: u16) -> bool {
-        let r = self.base + self.stride;
-        r <= flat && flat - r < self.len
+        self.len > 0 && flat >= self.base + self.stride && self.contains_l(flat - self.stride)
     }
 }
 impl ParamsCells {

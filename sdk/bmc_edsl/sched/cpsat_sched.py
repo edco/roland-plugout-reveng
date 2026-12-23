@@ -2100,6 +2100,24 @@ def schedule_kernel_blocks(
             if v in global_regs and v not in prob.pinned_regs:
                 prob.pinned_regs[v] = global_regs[v]
         sched = schedule_block(prob, classes, **kwargs)
+        if sched.get("status") == "INFEASIBLE" and any(
+            d.get("exact_delta") == 0 for d in raw_b.get("deps", [])
+        ):
+            # Stereo-pair co-locate pins (export `stereo_colocate`) are
+            # legality-gated per-pair, but a pin can still push a bundle's
+            # register pressure past the 8-register cap (e.g. two `mul`s
+            # with four distinct inputs). Soft policy: drop ALL pins and
+            # re-solve; the schedule falls back to free L/R placement.
+            stripped = dict(raw_b)
+            stripped["deps"] = [
+                d for d in raw_b.get("deps", []) if d.get("exact_delta") != 0
+            ]
+            prob = parse_block_problem(stripped)
+            for v in set(prob.live_in) | set(prob.live_out):
+                if v in global_regs and v not in prob.pinned_regs:
+                    prob.pinned_regs[v] = global_regs[v]
+            sched = schedule_block(prob, classes, **kwargs)
+            sched["pins_stripped"] = True
         for v_k, reg in sched.get("value_regs", {}).items():
             global_regs[int(v_k)] = int(reg)
         results.append(sched)

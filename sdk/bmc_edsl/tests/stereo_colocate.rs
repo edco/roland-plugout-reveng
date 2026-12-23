@@ -66,16 +66,28 @@ fn store_pairs_on_single_write_banks_are_not_pinned() {
 }
 
 #[test]
-fn load_pairs_pin_even_on_single_write_banks() {
-    // Reads are fine at 2/cycle on bank 4: the same bank-4 stereo LOAD pair
-    // must get the pin (contrast with the store test above).
-    let k = build_kernel("ld_pair_bank4", |k| {
-        let v = k.stereo(1, 0x8000); // Bank 4: 2 reads/cycle are legal
+fn load_pairs_respect_single_read_ports() {
+    // Banks 4/5 = 1-READ/cycle port (1R+1W, live-verified DSP2; the same
+    // caps `cpsat_sched.py` enforces per bundle): a stereo LOAD pair there
+    // must NOT pin (the pin makes the model INFEASIBLE), while the same
+    // pair on bank 0 (2 reads/cycle) must pin.
+    let k4 = build_kernel("ld_pair_bank4", |k| {
+        let v = k.stereo(1, 0x8000); // flat 0x8000 = 4<<13 = Bank 4
         let out = k.slot(0x0010);
         let s = v.get(0);
         out.set((s.l() + s.r()).round());
     });
-    k.validate().expect("valid");
-    let e = export(&k, &ExportConfig::default());
-    assert_eq!(exact0(&e.blocks[0].deps), 1, "bank-4 load pair pins");
+    k4.validate().expect("valid");
+    let e4 = export(&k4, &ExportConfig::default());
+    assert_eq!(exact0(&e4.blocks[0].deps), 0, "bank-4 load pair must not pin");
+
+    let k0 = build_kernel("ld_pair_bank0", |k| {
+        let v = k.stereo(1, 0x0100); // Bank 0: 2 reads/cycle are legal
+        let out = k.slot(0x0010);
+        let s = v.get(0);
+        out.set((s.l() + s.r()).round());
+    });
+    k0.validate().expect("valid");
+    let e0 = export(&k0, &ExportConfig::default());
+    assert_eq!(exact0(&e0.blocks[0].deps), 1, "bank-0 load pair pins");
 }

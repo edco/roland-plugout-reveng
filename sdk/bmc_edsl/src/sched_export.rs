@@ -2419,7 +2419,12 @@ fn build_dep_edges(
                 None => return 0,
             };
             match &inst.op {
-                Op::LoadDirect(_) => 1,
+                Op::LoadDirect(MemRef::Fixed(addr)) => {
+                    // Banks 4/5 have a 1-read/cycle port (1R+1W, live-verified
+                    // DSP2; `cpsat_sched.py` bank port caps): a same-bundle
+                    // L/R load PAIR is infeasible there.
+                    if matches!(addr.bank.index(), 4 | 5) { 0 } else { 1 }
+                }
                 Op::StoreDirect { addr: MemRef::Fixed(addr), .. } => {
                     // Banks 4/5 have a 1-write/cycle port (2W drops, `operation_uses.md`).
                     if matches!(addr.bank.index(), 4 | 5) { 0 } else { 2 }
@@ -2444,6 +2449,48 @@ fn build_dep_edges(
                 _ => 0,
             }
         };
+        // Silicon-verified 2-multiplier budget (cpsat `mul_units` cap):
+        // 2-product packs (`mac_p1w*`/`mac_p1p2*`, 2 units) cannot co-issue
+        // with anything product-bearing, so L/R trees that both pack into a
+        // 2-product MAC get NO pin (stock keeps such lanes in separate bundles).
+        let term_products = |t: &Option<crate::ir::MacTerm>| -> u8 {
+            matches!(t, Some(crate::ir::MacTerm::Product(..))) as u8
+        };
+        let mul_units_of = |id: u32| -> u8 {
+            let inst = match blk.insts.iter().find(|i| i.id.0 == id) {
+                Some(i) => i,
+                None => return 9,
+            };
+            match &inst.op {
+                Op::Mac { p1, w, p2, w_mul_c, .. } => {
+                    term_products(p1) + (w.is_some() && *w_mul_c) as u8 + term_products(p2)
+                }
+                Op::Mul(..) | Op::Mad { .. } | Op::Ymacd { .. } => 1,
+                Op::Newton { .. } | Op::Newton1 { .. } => 2,
+                _ => 0,
+            }
+        };
+        // Reachability snapshot over the current dep edges: a pin between
+        // two members connected by any path (direct edge included) is a cycle.
+        let mut succ: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
+        for e in &edges {
+            succ.entry(e.src_inst).or_default().push(e.dst_inst);
+        }
+        let reaches = |from: u32, to: u32| -> bool {
+            let mut seen = std::collections::HashSet::from([from]);
+            let mut queue = std::collections::VecDeque::from([from]);
+            while let Some(u) = queue.pop_front() {
+                for &v in succ.get(&u).map(Vec::as_slice).unwrap_or(&[]) {
+                    if v == to {
+                        return true;
+                    }
+                    if seen.insert(v) {
+                        queue.push_back(v);
+                    }
+                }
+            }
+            false
+        };
         for [a, b] in stereo_pairs {
             let (Some(x), Some(y)) = (a, b) else { continue };
             if x == y {
@@ -2453,11 +2500,12 @@ fn build_dep_edges(
             if cx == 0 || cx != cy {
                 continue;
             }
-            // A pre-existing edge between the members (e.g. a layout overlap
-            // making L/R alias) contradicts the delta-0 pin: skip the pair.
-            if edges.iter().any(|e| {
-                (e.src_inst == x && e.dst_inst == y) || (e.src_inst == y && e.dst_inst == x)
-            }) {
+            if mul_units_of(x) + mul_units_of(y) > 2 {
+                continue;
+            }
+            // A transitive dep path between the members (e.g. a layout
+            // overlap making L/R alias) makes a delta-0 pin a cycle: skip.
+            if reaches(x, y) || reaches(y, x) {
                 continue;
             }
             edges.push(DepEdgeJson { src_inst: x, dst_inst: y, min_delta: 0, exact_delta: Some(0) });
