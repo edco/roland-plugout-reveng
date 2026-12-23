@@ -1624,7 +1624,25 @@ def schedule_block_cpsat(
                 )
     stab = 20 * 4096 * sum(stability_terms) if stability_terms else 0
     if pin_sat_lits and pin_weight > 0:
-        model.Minimize(makespan * 4096 + total_words - pin_weight * sum(pin_sat_lits) + stab)
+        pin_term = -pin_weight * sum(pin_sat_lits)
+    else:
+        pin_term = 0
+    # Phase-4 packing lever (2026-12-24): WORDS-FIRST objective mode. The
+    # k42 sec0 census metric is EMITTED WORDS (total_words); the ship budget
+    # is cycles (2,048 with margin). Default mode (makespan*4096 + words)
+    # minimizes span first and pays up to 4,096 emitted words per saved
+    # cycle - it over-packs time and under-packs bundles. With
+    # CPSAT_WORDS_FIRST=1, span stays bounded by the model horizon (the
+    # ship budget is enforced by the link-time cycle probe) and EMITTED
+    # WORDS are minimized: the scheduler spends cycles (free within
+    # budget) to buy denser multi-word packing.
+    words_first = os.environ.get("CPSAT_WORDS_FIRST") == "1"
+    if words_first:
+        # Span is already bounded by the model horizon (stock/warm-start
+        # cap); the ship budget is enforced by the link-time cycle probe.
+        model.Minimize(total_words + stab + pin_term)
+    elif pin_sat_lits and pin_weight > 0:
+        model.Minimize(makespan * 4096 + total_words + pin_term + stab)
     else:
         model.Minimize(makespan * 4096 + total_words + stab)
 
