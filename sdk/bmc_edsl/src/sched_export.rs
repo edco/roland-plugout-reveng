@@ -3564,13 +3564,13 @@ fn spill_live_across_calls(
         for v in to_spill {
             // NOTE (T2, 2026-12-24): the hardware shadow-bank spill (SAVE+POP,
             // 1+1 B-unit words, no memory-slot words) is implemented behind
-            // this switch; the st/ld pair is kept while the cert divergence at
-            // the producer sites is isolated (ISA-PROMOTION-TICKETS T2 v4).
-            // Legality notes for the shadow spill: the shadow slot of register
-            // d is clobbered ONLY by an f6 SAVE word on d; no k42 subroutine
-            // body emits f6 words (ext 0x5000/0x6000 bodies are bypass-gated
-            // FALSE), so callee bodies cannot disturb a pending shadow slot.
-            let use_shadow_spill = false;
+            // this switch; ON on the cert-PASS base (v5 digest 38324a3e,
+            // ISA-PROMOTION-TICKETS). Legality notes for the shadow spill:
+            // the shadow slot of register d is clobbered ONLY by an f6 SAVE
+            // word on d; no k42 subroutine body emits f6 words (ext
+            // 0x5000/0x6000 bodies are bypass-gated FALSE), so callee bodies
+            // cannot disturb a pending shadow slot.
+            let use_shadow_spill = true;
             if use_shadow_spill {
                 let save_val = ValueId(*next_val);
                 *next_val += 1;
