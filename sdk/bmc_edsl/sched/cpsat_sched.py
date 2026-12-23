@@ -531,7 +531,7 @@ def list_schedule_block(
             ):
                 return False
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = n_ff = 0
             n_non_r_mac_c = 0
             n_stb2_8a = n_stb2_8c = 0
             cc_true: dict[int, int] = defaultdict(int)
@@ -554,6 +554,10 @@ def list_schedule_block(
                     n_stb2_8a += 1
                 if cand.mnemonic == "stb2_8c":
                     n_stb2_8c += 1
+                # mode-ff stream law (probe_t1d 2026-12-24): the second ff
+                # transfer in a bundle lands at addr|1 (shifted write).
+                if cand.mnemonic in ("ldf", "stf"):
+                    n_ff += 1
                 if cand.unit in UNITS:
                     unit_counts[UNITS.index(cand.unit)] += (
                         _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -585,7 +589,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -763,7 +767,7 @@ def _inorder_schedule_block(
                 ):
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = n_setflags = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = n_setflags = n_ff = 0
                 n_stb2_8a = n_stb2_8c = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
@@ -783,6 +787,9 @@ def _inorder_schedule_block(
                         n_stb2_8a += 1
                     if cand.mnemonic == "stb2_8c":
                         n_stb2_8c += 1
+                    # mode-ff stream law (probe_t1d 2026-12-24).
+                    if cand.mnemonic in ("ldf", "stf"):
+                        n_ff += 1
                     if cand.unit in UNITS:
                         unit_counts[UNITS.index(cand.unit)] += (
                             _ctrl_c_weight(cand.mnemonic) if cand.unit == "C" else 1
@@ -813,7 +820,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -1352,6 +1359,18 @@ def schedule_block_cpsat(
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf")
     ]
+    # Silicon law (DSP5 2026-12-24, probe_t1d): mode-0xff transfers STREAM inside
+    # a bundle — every ff transfer after the first lands at `addr | 1` (a write
+    # encoded at 2164 lands at 2165). Stock's 89 2-ff bundles are ONLY field-pair
+    # stream shapes that intend the shift (`ldf [acXX]@0 | stf [3076]@1`);
+    # arbitrary co-bundling shifts writes into neighbour cells (the k42 cert
+    # FAIL signature). Allow at most 1 ff transfer per cycle.
+    ff_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic in ("ldf", "stf")
+    ]
     # Corpus & class-table law (0/1567 stock segments dual-issue `hset`; no `CCTT` class):
     # allow at most 1 `hset` per cycle.
     hset_cands: list[tuple[int, int]] = [
@@ -1473,6 +1492,12 @@ def schedule_block_cpsat(
         mm_terms = [exec_cand[i][k][t] for i, k in minmax_cands if t in exec_cand[i][k]]
         if len(mm_terms) > 1:
             model.Add(sum(mm_terms) <= 1)
+
+        # Silicon law (probe_t1d 2026-12-24): mode-ff stream landings — at most
+        # 1 `ldf`/`stf` per cycle (second ff in a bundle lands at addr|1).
+        ff_terms = [exec_cand[i][k][t] for i, k in ff_cands if t in exec_cand[i][k]]
+        if len(ff_terms) > 1:
+            model.Add(sum(ff_terms) <= 1)
 
         # Corpus & class-table law: at most 1 `hset` per cycle, and never co-scheduled
         # with `setflags` (live-confirmed on DSP5: `b3ce` and `a50c` drop `hset` when
