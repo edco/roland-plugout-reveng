@@ -47,6 +47,7 @@ def pack_bundle_slots(
     inst_meta: dict[int, dict[str, Any]],
     table: Any,
     flag_src_by_dst: dict[int, int] | None = None,
+    insts_by_id: dict[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], bool]:
     """
     Assign non-overlapping slot indices and byte offsets for one scheduled bundle.
@@ -146,6 +147,50 @@ def pack_bundle_slots(
                 n_int = int(round(val * 16384.0))
                 if n_int >= (1 << im["bits"]) and im["bits"] < 24:
                     im["bits"] = 24
+        # The selected candidate binds each imm to a specific ISA field
+        # (`imm_fields`/`imm_idents`): term permutations (e.g. the law-17
+        # `(W,C,Z)` swap) move an imm from the IR op's field name to a
+        # different hardware field (Y/W on register-form `mac_p1p2`).
+        # Render at the BINDING fields; `inst_meta.imms` names are op-level.
+        cands = insts_by_id.get(iid) if insts_by_id else None
+        if cands:
+            cand = next(
+                (
+                    c for c in cands
+                    if c["mnemonic"] == mn
+                    and len(c.get("imm_fields", ())) == len(imms)
+                ),
+                None,
+            )
+            if cand and cand.get("imm_fields"):
+                used: set[int] = set()
+                relabeled = []
+                ok = True
+                for fld, ident in zip(cand["imm_fields"], cand.get("imm_idents", ())):
+                    src = None
+                    if ident.startswith("poked"):
+                        pid = int(ident[5:])
+                        src = next(
+                            (im for im in imms if im.get("poked_id") == pid and id(im) not in used),
+                            None,
+                        )
+                    elif ident.startswith("imm"):
+                        raw = int(ident[3:], 16)
+                        src = next(
+                            (im for im in imms if im.get("raw") == raw and id(im) not in used),
+                            None,
+                        )
+                    if src is None:
+                        src = next((im for im in imms if id(im) not in used), None)
+                    if src is None:
+                        ok = False
+                        break
+                    used.add(id(src))
+                    im = dict(src)
+                    im["field"] = fld
+                    relabeled.append(im)
+                if ok and len(relabeled) == len(imms):
+                    imms = relabeled
         if meta.get("family") == "mac" and mn in table.variants_by_mnemonic:
             cbits = table.variants_by_mnemonic[mn][0].coef_bits
             if cbits is not None:
@@ -457,6 +502,10 @@ def format_unit_tokens(
         elif mnem == "f5" and fname == "Y":
             # Live-verified DSP2: `f5 rD, -r1` (0xaf59) reads `h5`.
             tokens.append("-r1")
+        elif mnem == "f7" and fname == "Y" and "Y" in nums:
+            # T4: `f7` no-op marker with a literal Y selector; the operand's
+            # raw bits satisfy the field (asm literal matching, law 25/26).
+            tokens.append(f"r{nums['Y']}")
         elif mnem == "f6" and fname == "Y" and "Y" in nums:
             # Shadow-bank selectors (law 25, measured 2026-12-21 + program-level
             # A/B 2026-12-24): literal Y = SAVE(r0)/POP(r1)/PEEK(r2); isa.json
@@ -497,6 +546,7 @@ def emit_kernel(
     inst_meta: dict[int, dict[str, Any]],
     prg_base_word: int = 0,
     flag_src_by_dst: dict[int, int] | None = None,
+    insts_by_id: dict[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Two-pass emitter: Pass 1 fixes per-block word offsets; Pass 2 patches jumps & assembles."""
     table = dsp_isa.Table.load(quarantine="off")
@@ -518,7 +568,8 @@ def emit_kernel(
         blk_bundles = blk["bundles"]
         for bpos, bundle in enumerate(blk_bundles):
             text, pokes, calls, delay_nop = pack_bundle_slots(
-                bundle, inst_meta, table, flag_src_by_dst=flag_src_by_dst
+                bundle, inst_meta, table, flag_src_by_dst=flag_src_by_dst,
+                insts_by_id=insts_by_id,
             )
             if (
                 delay_nop
@@ -625,8 +676,14 @@ def main() -> int:
         for d in blk.get("deps", ())
         if d.get("exact_delta") == 0
     }
+    insts_by_id = {
+        int(inst["inst_id"]): inst["candidates"]
+        for blk in bundle.get("blocks", ())
+        for inst in blk.get("insts", ())
+    }
     result = emit_kernel(
-        blocks, inst_meta, prg_base_word=args.prg_base, flag_src_by_dst=flag_src_by_dst
+        blocks, inst_meta, prg_base_word=args.prg_base, flag_src_by_dst=flag_src_by_dst,
+        insts_by_id=insts_by_id,
     )
 
     payload = json.dumps(result, indent=2)

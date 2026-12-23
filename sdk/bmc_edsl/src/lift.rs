@@ -862,6 +862,19 @@ impl<'a> Lifter<'a> {
                     expected: "shadow forms lift via the bundle-scope shadow model",
                 });
             }
+            // `f7` marker lift: literal Y selector, no operands.
+            OpKind::MarkerNoop => {
+                let y = match unit.fields.get("Y") {
+                    Some(DecodedOperand::Number { value }) => (*value & 0xf) as u8,
+                    _ => return Err(LiftError::MissingField {
+                        bundle: bundle.bundle_index,
+                        slot: unit.unit_slot,
+                        mnemonic: unit.mnemonic.clone(),
+                        field: "Y".into(),
+                    }),
+                };
+                Op::MarkerNoop { y }
+            }
             // Law 14 (probe P4): rule input order [X, dest_read(D), Y].
             OpKind::Ymacd => Op::Ymacd { x: ops[0], y: ops[2], d: ops[1] },
             OpKind::Newton => Op::Newton {

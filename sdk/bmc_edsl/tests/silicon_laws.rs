@@ -399,6 +399,57 @@ fn law25b_f6_shadow_noop_marker_y3_y7() {
 }
 
 // ---------------------------------------------------------------------------
+// Law 26: `f7 rD, rY` is a measured NO-OP marker (corpus x2,261 words,
+// 1,132 segments; stock co-bundles `f7 r7,r5 | f7 r6,r5 | cond 0,13,7`).
+// Emission-parity pin (T4): builder offers it, scheduler emits the words,
+// live values untouched.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law26_f7_marker_noop_emission() {
+    let mut pk = ProbeKernel::new("law26_f7_marker");
+    let a = pk.ld(0x0300); // 0.5
+    let m5 = pk.push(Op::MarkerNoop { y: 5 })[0];
+    let m6 = pk.push(Op::MarkerNoop { y: 6 })[0];
+    pk.st(0x0010, a);
+    pk.st(0x0020, m5);
+    pk.st(0x0030, m6);
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    state.write_mem(
+        MemAddr { bank: MemBank::Bank1, offset: 0x0300 },
+        w(0.5),
+    );
+    interp.step(&k, &mut state).expect("f7-marker kernel must run");
+    assert_eq!(bank1(&state, 0x0010), w(0.5), "f7 markers must not disturb live values");
+
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export f7-marker kernel");
+    let emitted = run_py_pipeline("law26_f7_marker", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+    assert!(asm_src.contains("f7 r"), "emitted asm must contain f7 marker words:\n{asm_src}");
+    let words: Vec<u32> = serde_json::from_value(emitted["words"].clone())
+        .expect("emitted words array");
+    // f7 word shape: (8+d)<<12 | 0x0f70 | Y.
+    let f7s: Vec<u32> = words
+        .into_iter()
+        .filter(|wd| (wd & 0x0ff0) == 0x0f70)
+        .collect();
+    let ys: Vec<u32> = f7s.iter().map(|wd| wd & 0xf).collect();
+    assert_eq!(ys, vec![5, 6], "f7 marker words with literal Y=5 and Y=6 selectors");
+}
+
+// ---------------------------------------------------------------------------
 // Law 16 / P2 + P5: `bic rD, rX, #imm` -> `rD <- imm`, rX shadow, Y untouched.
 // ---------------------------------------------------------------------------
 
@@ -913,14 +964,16 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
         .collect();
     assert_eq!(b2idx.len(), 2, "two indexed Bank-2 stores expected");
     let (idx1, idx2) = (b2idx[0], b2idx[1]);
-    // Direct Bank-2 ld/st lower to slot-form `ld`/`st` PLUS the promoted
-    // mode-0xff alias `ldf`/`stf` (T1, 2026-12-24: DSP5-verified same access).
+    // Direct Bank-2 ld/st lower to slot-form `ld`/`st`, PLUS the promoted
+    // mode-0xff alias `ldf`/`stf` only at field-domain cells (law 27
+    // site partition, 2026-12-24: stock field-form exists only in the
+    // field-cell high-byte domain; data-range sites keep slot-form alone).
     let direct: Vec<u32> = blk
         .insts
         .iter()
         .filter(|i| {
             i.mem_bank == Some(2)
-                && i.candidates.len() == 2
+                && !i.candidates.is_empty()
                 && i.candidates
                     .iter()
                     .all(|c| matches!(c.mnemonic.as_str(), "ld" | "st" | "ldf" | "stf"))
@@ -1078,13 +1131,89 @@ fn law24_mac_p1p2c0_register_form_is_productless_adder() {
         let r = rule(m);
         assert_eq!(
             r.policy,
-            LoweringPolicy::LiftOnly,
-            "{m}: imm-Y product form stays lift_only under ticket T3"
+            LoweringPolicy::Both,
+            "{m}: imm-Y product form PROMOTED under ticket T3 (2026-12-24)"
         );
         let BridgeAction::Map(mm) = &r.action else {
             panic!("{m} must be a map rule");
         };
         assert_eq!(mm.attrs.p1_shape, Some(TermShape::Product));
         assert!(inputs(m).contains(&"Y".into()));
+        // The fuse3 veto stands at the BINDING level: the scheduler refuses
+        // register operands on immediate-Y selector variants
+        // (`er.var.when.mode.ge` guard in sched_export), so the product form
+        // can only ever be emitted with a real immediate Y, the measured law.
     }
+    // T3 partial-block pin: the `c1` coefficient law-shape was REFUTED on
+    // silicon (ISA-GAPS 2026-12-13 G-FIT: `mac_p1p2c1` 0/48 law candidate);
+    // the rare `mac_p1p2c1r` sibling (corpus x1) stays lift_only BLOCKED on
+    // new law evidence, per the emission-parity scope it is NOT closed.
+    let c1r = rule("mac_p1p2c1r");
+    assert_eq!(
+        c1r.policy,
+        LoweringPolicy::LiftOnly,
+        "mac_p1p2c1r stays interlocked: law-shape refuted, probe owed"
+    );
 }
+
+// ---------------------------------------------------------------------------
+// Law 27 (T1 site-domain, 2026-12-24): stock's field-form transfers
+// (`ldf`/`stf`, mode 0xff) exist ONLY in the field-cell address domain
+// (address high bytes {0x20, 0x28..0x2a, 0x30, 0xa4..0xaa, 0xac, 0xcc};
+// 600-seg corpus scan); the data ranges (0x21..0x27, ...) are slot-form
+// `ld/st @n` in every stock segment. Silicon probes T1b/T1c prove the
+// alias VALUE-identical at data cells (slots 0..2), so this is stock's
+// usage partition; k42 cert proves data-site field-form packing breaks
+// stock's gate/timing shape (edsl writes land in stock-gated cells).
+// The scheduler must offer field-form candidates at the domain only.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law27_field_form_site_domain() {
+    let mut pk = ProbeKernel::new("law27_field_domain");
+    let a = pk.ld(0x0300); // bank1 source
+    pk.push(Op::StoreDirect {
+        addr: MemRef::Fixed(MemAddr { bank: MemBank::Bank1, offset: 0x066 }),
+        val: Operand::Val(a),
+    }); // flat 0x2066: field domain
+    pk.push(Op::StoreDirect {
+        addr: MemRef::Fixed(MemAddr { bank: MemBank::Bank1, offset: 0x163 }),
+        val: Operand::Val(a),
+    }); // flat 0x2163: data range
+    let k = pk.finish();
+
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export law27 kernel");
+
+    let mut saw_field = false;
+    let mut saw_data = false;
+    for blk in &exported.blocks {
+        for inst in &blk.insts {
+            let mn: Vec<&str> = inst.candidates.iter().map(|c| c.mnemonic.as_str()).collect();
+            if mn.iter().any(|m| matches!(*m, "st" | "stf")) {
+                let meta = exported.inst_meta.get(&inst.inst_id).expect("inst meta");
+                match meta.ref_addr {
+                    Some(0x2066) => {
+                        saw_field = true;
+                        assert!(mn.contains(&"stf"), "field cell 0x2066 must offer stf: {mn:?}");
+                    }
+                    Some(0x2163) => {
+                        saw_data = true;
+                        assert!(!mn.contains(&"stf"), "data cell 0x2163 must NOT offer stf (slot-form domain): {mn:?}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(saw_field && saw_data, "both store sites must be present in the export");
+}
+

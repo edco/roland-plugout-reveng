@@ -307,6 +307,10 @@ pub enum OpKind {
     /// words per selector across 47+ segments). 1 B-unit word, no architectural
     /// effect; the result is an unused placeholder so D has an allocation target.
     ShadowNoop,
+    /// `f7 rD, rY` (nibble-F marker, corpus x2,261/1,132 segs): measured no-op
+    /// section/cond marker (stock co-bundles `f7 r7,r5 | f7 r6,r5 | cond ...`).
+    /// 1 B-unit word, no effect, no register traffic.
+    MarkerNoop,
     LoadDirect,
     StoreDirect,
     LoadIndexed,
@@ -340,6 +344,7 @@ impl OpKind {
         Self::DivSeed, Self::RecipSeed, Self::SqrtSplit, Self::ExpSplit, Self::Log2Split,
         Self::AtanhSplit, Self::Sign, Self::Floor, Self::Ceil, Self::ReadF5,
         Self::AddHMod512, Self::ShadowSave, Self::ShadowPop, Self::ShadowPeek, Self::ShadowNoop,
+        Self::MarkerNoop,
         Self::LoadDirect, Self::StoreDirect, Self::LoadIndexed,
         Self::StoreIndexed, Self::LoadRegIndirect, Self::StoreRegIndirect, Self::SetHReg,
         Self::TapRequest, Self::Dsp6EnvWrite, Self::Cmp, Self::SetFlags,
@@ -378,6 +383,7 @@ impl OpKind {
             // the SAVE snapshotted (the shadow slot is indexed by that register).
             Self::ShadowPop | Self::ShadowPeek => OpSig { inputs: Some(1), outputs: 1, takes_ref_slot: None },
             Self::ShadowNoop => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: None },
+            Self::MarkerNoop => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: None },
             Self::LoadDirect => OpSig { inputs: None, outputs: 1, takes_ref_slot: None },
             Self::StoreDirect => OpSig { inputs: None, outputs: 0, takes_ref_slot: None },
             Self::LoadIndexed => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: Some(false) },

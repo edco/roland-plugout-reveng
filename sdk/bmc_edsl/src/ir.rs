@@ -431,6 +431,10 @@ pub enum Op {
     /// in 47+ segments). 1 B-unit word, no register/memory effect. Result is
     /// an unused placeholder so the D field has an allocation target.
     ShadowNoop { y: u8 },
+    /// `f7 rD, rY` measured no-op marker (corpus x2,261/1,132 segs; stock
+    /// co-bundles with `cond`). 1 B-unit word, no effect; result is an
+    /// unused placeholder for the D field.
+    MarkerNoop { y: u8 },
 
     // --- Memory, Hidden Regs, Delay Taps, DSP6 HW ---
     /// `ld`, `ldf`, `ldb5d`: direct bank[offset] load
@@ -719,6 +723,7 @@ impl Op {
             }
             Self::ReadF5 { .. }
             | Self::ShadowNoop { .. }
+            | Self::MarkerNoop { .. }
             | Self::LoadDirect(_)
             | Self::LoadIndexed { .. }
             | Self::SetFlags { src: None, .. }

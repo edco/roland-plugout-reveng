@@ -786,9 +786,13 @@ outputs = [{ to = "field", name = "D" }]
 [[rules]]
 family = "f_words"
 mnemonic = "f7"
-policy = "lift_only" # section marker, no effect
+policy = "both" # T4 promotion 2026-12-24: measured no-op marker, emittable.
+[rules.selector]
 [rules.action]
-kind = "nop"
+kind = "map"
+op = "marker_noop"
+inputs = []
+outputs = [{ to = "field", name = "D" }]
 
 # =============================================================================
 # 5. MAC unit (`mac`) — 34 certified variants
@@ -1054,7 +1058,7 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1wc2r"
-policy = "lift_only" # P6-MACP2 device law: rD <- rX*Y + rZ*C
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity # P6-MACP2 device law: rD <- rX*Y + rZ*C
 [rules.action]
 kind = "map"
 op = "mac"
@@ -1076,7 +1080,7 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1wc3r"
-policy = "lift_only" # P6-MACP2 device law: rD <- rX*Y + rZ*C
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity # P6-MACP2 device law: rD <- rX*Y + rZ*C
 [rules.action]
 kind = "map"
 op = "mac"
@@ -1247,7 +1251,7 @@ mnemonic = "mac_p1p2c0y"
 # (0x2130/2131/2134, 0x212a/212b, 0x20b0..0x20ef, 0x2400/0x2410/0x241f).
 # Stock's 128 sites encode the coefficient as an immediate; our sites
 # (RAM coefficient cells 0xc0f7+) cannot. lift_only.
-policy = "lift_only"
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
 op = "mac" # lift: rD <- rX*Y + W + Z (immediate Y; stock encoding)
@@ -1357,7 +1361,7 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2c2r"
-policy = "lift_only"
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
 op = "mac"
@@ -1380,7 +1384,7 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2c3r"
-policy = "lift_only"
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
 op = "mac"
@@ -1450,7 +1454,7 @@ mnemonic = "mac_p1p2wp2c0y"
 # register Y -> product-less adders -> cert FAIL 2026-12-23 (digest
 # 3a0a1697...). Stock's 68 sites encode the coefficient as an immediate.
 # lift_only: the y-family product is immediate-Y-only for producers.
-policy = "lift_only"
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
 op = "mac" # lift: rD <- -rX*Y + W + Z (immediate Y; stock encoding)
@@ -1537,7 +1541,7 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2wp2c3r"
-policy = "lift_only"
+policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
 op = "mac"
@@ -1622,6 +1626,9 @@ family = "transfer"
 mnemonic = "stf"
 # T1 promotion (2026-12-24): mode-0xff store = the 0xfe access, DSP5
 # live-verified (tools/probe_emission_parity.py); stock seg42 stf x66.
+# Site domain (law 27, probes T1b/T1c + 600-seg partition): offered ONLY
+# at stock's field-cell high-bytes {0x20,0x28..0x2a,0x30,0xa4..0xaa,0xac,
+# 0xcc}; data ranges keep slot-form `st` (see `try_bind_rule`).
 policy = "both"
 [rules.action]
 kind = "map"

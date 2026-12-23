@@ -144,6 +144,19 @@ pub struct CandidateJson {
     /// never select it (see `emit_asm.py` link-time guard).
     #[serde(default)]
     pub forbidden: bool,
+    /// Field names receiving each bound immediate, in binding traversal order
+    /// (rule input order). The emitter must render imms at THESE fields for the
+    /// selected candidate: the scheduler's term permutations (e.g. the law-17
+    /// `(W,C,Z)` swap) move an immediate between fields (Y/W on register-form
+    /// `mac_p1p2`), while `inst_meta.imms` keeps the IR op's field naming —
+    /// rendering meta names produced C-field imms on variants where silicon
+    /// has none (0 C-position imms on non-`c1/c2/c3` macs, 1,567-seg census).
+    #[serde(default)]
+    pub imm_fields: Vec<String>,
+    /// Identity of each bound immediate (`poked<pid>` / `imm<word hex>`),
+    /// matching the `poked_id` / `raw` of the `inst_meta.imms` entries.
+    #[serde(default)]
+    pub imm_idents: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1204,6 +1217,8 @@ fn export_single_block(
                 fixed_regs: Vec::new(),
                 adj_regs: Vec::new(),
                 forbidden: false,
+                imm_fields: Vec::new(),
+                imm_idents: Vec::new(),
             }],
             cond_cc: maybe_cond.map(|c| c.cc.0),
             cond_negate: maybe_cond.map(|c| c.negate).unwrap_or(false),
@@ -1281,6 +1296,8 @@ fn enumerate_candidates(
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
             forbidden: false,
+            imm_fields: Vec::new(),
+            imm_idents: Vec::new(),
         }]),
 
         // Bundle-level slot-skip `cond` unit word (Tier 2b-B pair conds): a C-unit word
@@ -1296,6 +1313,8 @@ fn enumerate_candidates(
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
             forbidden: false,
+            imm_fields: Vec::new(),
+            imm_idents: Vec::new(),
         }]),
 
         Op::Call { args, arg_regs, ret_regs, .. } => {
@@ -1316,6 +1335,8 @@ fn enumerate_candidates(
                 fixed_regs,
                 adj_regs: Vec::new(),
                 forbidden: false,
+                imm_fields: Vec::new(),
+                imm_idents: Vec::new(),
             }])
         }
 
@@ -1337,6 +1358,8 @@ fn enumerate_candidates(
                 fixed_regs,
                 adj_regs: Vec::new(),
                 forbidden: false,
+                imm_fields: Vec::new(),
+                imm_idents: Vec::new(),
             }])
         }
 
@@ -1350,6 +1373,8 @@ fn enumerate_candidates(
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
             forbidden: false,
+            imm_fields: Vec::new(),
+            imm_idents: Vec::new(),
         }]),
 
         Op::Ret { values, ret_regs } => {
@@ -1368,6 +1393,8 @@ fn enumerate_candidates(
                 fixed_regs,
                 adj_regs: Vec::new(),
                 forbidden: false,
+                imm_fields: Vec::new(),
+                imm_idents: Vec::new(),
             }])
         }
 
@@ -1381,6 +1408,8 @@ fn enumerate_candidates(
             fixed_regs: Vec::new(),
             adj_regs: Vec::new(),
             forbidden: false,
+            imm_fields: Vec::new(),
+            imm_idents: Vec::new(),
         }]),
 
         // `Select`: predicated `mov` / `f4` / `pow2` overwriting `on_false` in place.
@@ -1497,6 +1526,9 @@ fn enumerate_candidates(
         ),
         Op::ShadowNoop { .. } => match_op_rules(
             block, inst, OpKind::ShadowNoop, &[], &inst.results, poked_imms, rules, cfg, false
+        ),
+        Op::MarkerNoop { .. } => match_op_rules(
+            block, inst, OpKind::MarkerNoop, &[], &inst.results, poked_imms, rules, cfg, false
         ),
         Op::Mac { .. } => enumerate_mac_candidates(block, inst, poked_imms, rules, cfg),
         Op::Newton { d, d1, y } => match_op_rules(
@@ -1765,7 +1797,35 @@ fn try_bind_rule(
     poked_imms: &[PokedDecl],
     cfg: &ExportConfig,
 ) -> Option<CandidateJson> {
+    // T1 site-domain law (2026-12-24): stock's field-form transfers
+    // (`ldf`/`stf`, mode 0xff) appear ONLY in the field-cell address domain
+    // (address high bytes {0x20, 0x28..0x2a, 0x30, 0xa4..0xaa, 0xac, 0xcc},
+    // 600-seg corpus scan); the data ranges (0x21..0x27, 0x00..0x07,
+    // 0x40..0x42, ...) are slot-form `ld/st @n` in every stock segment.
+    // Silicon probes T1b/T1c (`probe_emission_parity.py`) prove the alias is
+    // value-IDENTICAL at data cells for slots 0..2 — so this is a USAGE
+    // partition, not a value law; but k42 cert shows data-site field-form
+    // packing breaks stock's gate/timing shape (edsl writes land in
+    // stock-gated meter cells), so the emittable form must follow stock's
+    // partition. Data-cell sites keep the slot-form `ld`/`st` they own.
+    if matches!(er.var.mnemonic.as_str(), "ldf" | "stf") {
+        let flat = match op {
+            Op::LoadDirect(MemRef::Fixed(a)) => Some(a.to_flat()),
+            Op::StoreDirect { addr: MemRef::Fixed(a), .. } => Some(a.to_flat()),
+            _ => None,
+        };
+        if let Some(addr) = flat {
+            let hi = (addr >> 8) as u8;
+            let field_domain = matches!(hi,
+                0x20 | 0x28..=0x2a | 0x30 | 0xa4..=0xaa | 0xac | 0xcc);
+            if !field_domain {
+                return None;
+            }
+        }
+    }
     let mut imm_byte_sizes = Vec::new();
+    let mut imm_fields: Vec<String> = Vec::new();
+    let mut imm_idents: Vec<String> = Vec::new();
     let mut rmw_pairs = Vec::new();
     let mut fixed_regs: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut adj_regs = Vec::new();
@@ -1835,6 +1895,19 @@ fn try_bind_rule(
                 let operand = operands.get(op_idx).copied()?;
                 op_idx += 1;
                 let is_coef_imm = er.fam.name == "mac" && name == "C" && er.var.coef_bits.is_some();
+                // Measured law (2026-12-24, 1,567-seg imm-position histogram): mac `C`
+                // carries an immediate ONLY on the `c1/c2/c3` forms with declared
+                // `coef_bits` (widths 16/24/32, corpus-confirmed); on every other
+                // mac variant `C` is REGISTER-ONLY (0 C-position imms corpus-wide).
+                // Without this gate the law-17 (W,C,Z) swap bound poked imms to the
+                // C field of plain `mac_p1p2`, emitting words stock never emits and
+                // corrupting the full-program cert (edsl writes at stock-zero cells).
+                if er.fam.name == "mac" && name == "C" && er.var.coef_bits.is_none() {
+                    match operand {
+                        Operand::Imm(..) | Operand::Poked(..) => return None,
+                        _ => {}
+                    }
+                }
                 let mode_is_sel = er.var.mode_is_selector.unwrap_or(er.fam.mode_is_selector);
                 let field_allows_imm = is_coef_imm
                     || (!mode_is_sel
@@ -1885,6 +1958,8 @@ fn try_bind_rule(
                             narrowest_imm_bytes(word)
                         };
                         imm_byte_sizes.push(bytes);
+                        imm_fields.push(name.to_string());
+                        imm_idents.push(format!("imm{:08x}", word.to_raw()));
                     }
                     Operand::Poked(pid) => {
                         if !field_allows_imm {
@@ -1897,6 +1972,8 @@ fn try_bind_rule(
                             }
                         }
                         imm_byte_sizes.push(decl.width.bits() / 8);
+                        imm_fields.push(name.to_string());
+                        imm_idents.push(format!("poked{}", pid.0));
                     }
                 }
             }
@@ -1943,6 +2020,8 @@ fn try_bind_rule(
         fixed_regs,
         adj_regs,
         forbidden: er.rule.emit_forbidden,
+        imm_fields,
+        imm_idents,
     })
 }
 
@@ -2817,6 +2896,7 @@ fn build_inst_meta(
         Op::ShadowPop { .. } => { numbers.insert("Y".into(), 1); }
         Op::ShadowPeek { .. } => { numbers.insert("Y".into(), 2); }
         Op::ShadowNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
+        Op::MarkerNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
         Op::Cond { cond, skip_true, skip_false } => {
             // Literal `cond <cc>, <skip_true>, <skip_false>` unit-word fields for `emit_asm.py`.
             numbers.insert("cc".into(), cond.cc.0 as i32);
@@ -3071,6 +3151,7 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
         | Op::Cond { .. }
         | Op::ReadF5 { .. }
         | Op::ShadowNoop { .. }
+        | Op::MarkerNoop { .. }
         | Op::TailCall { .. }
         | Op::Nop => false,
         Op::ShadowSave { v } | Op::ShadowPop { tok: v } | Op::ShadowPeek { tok: v } => rw_val(v, f, t),

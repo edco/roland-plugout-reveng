@@ -762,6 +762,14 @@ impl KernelBuilder {
         with_ctx(|c| c.stmt_val(StmtOp::ShadowNoop(y)))
     }
 
+    /// `f7 rD, rY` no-op section marker (measured no effect; corpus x2,261
+    /// words across 1,132 segments, stock co-bundles `f7 r7,r5 | f7 r6,r5 |
+    /// cond ...`). 1 B-unit word. The result is an unused placeholder.
+    pub fn f7_marker(&mut self, y: u8) -> Sig {
+        assert!(y < 8, "f7 marker Y field is 0..7 (displayed r0..r7)");
+        with_ctx(|c| c.stmt_val(StmtOp::MarkerNoop(y)))
+    }
+
     pub fn delay_tap1(&mut self, hreg: HReg, addr: Sig) -> Sig {
         with_ctx(|c| {
             c.stmt_void(None, StmtOp::SetHReg(hreg, Sig::ZERO));
@@ -1134,6 +1142,8 @@ enum StmtOp {
     ShadowPeek(Sig),
     /// `f6 rD, rY` Y=3..7 shadow no-op marker (result = unused placeholder).
     ShadowNoop(u8),
+    /// `f7 rD, rY` no-op section marker (result = unused placeholder).
+    MarkerNoop(u8),
     SetHReg(HReg, Sig),
     TapRequest(Sig, HReg, TapWidth),
     Dsp6EnvWrite(u8, u8, Sig),
@@ -1531,6 +1541,7 @@ impl Lowerer {
                     | StmtOp::LoadIndexed(..)
                     | StmtOp::ReadF5(_)
                     | StmtOp::ShadowNoop(_)
+                    | StmtOp::MarkerNoop(_)
                     | StmtOp::SetFlags(_)
                     | StmtOp::Cond(..)
                     | StmtOp::TailCall(_) => {}
@@ -1570,6 +1581,7 @@ impl Lowerer {
             StmtOp::ShadowPop(x) => { let x = *x; Op::ShadowPop { tok: self.lower_val(x) } }
             StmtOp::ShadowPeek(x) => { let x = *x; Op::ShadowPeek { tok: self.lower_val(x) } }
             StmtOp::ShadowNoop(y) => Op::ShadowNoop { y: *y },
+            StmtOp::MarkerNoop(y) => Op::MarkerNoop { y: *y },
             StmtOp::SetHReg(h, v) => { let (h, v) = (*h, *v); Op::SetHReg { hreg: h, val: self.lower_operand(v) } }
             StmtOp::TapRequest(a, h, w) => { let (a, h, w) = (*a, *h, *w); Op::TapRequest { addr: self.lower_val(a), dest_hreg: h, width: w, aux: 0 } }
             StmtOp::Dsp6EnvWrite(ch, r, v) => { let (ch, r, v) = (*ch, *r, *v); Op::Dsp6EnvWrite { channel: ch, reg: r, val: self.lower_operand(v) } }

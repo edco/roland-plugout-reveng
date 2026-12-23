@@ -629,6 +629,8 @@ impl<H: HardwareHooks> Interpreter<H> {
             Op::ShadowPeek { tok } => set1!(vals[tok.0 as usize]),
             // Y=3..7 marker: no architectural effect; result is the 0 placeholder.
             Op::ShadowNoop { .. } => set1!(pack_q64(0)),
+            // `f7` marker: no effect; 0 placeholder result.
+            Op::MarkerNoop { .. } => set1!(pack_q64(0)),
 
             Op::LoadDirect(MemRef::Fixed(addr)) => set1!(state.read_mem(*addr)),
             Op::LoadDirect(MemRef::Sym { .. }) => {
