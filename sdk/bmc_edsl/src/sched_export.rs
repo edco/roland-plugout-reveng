@@ -1919,10 +1919,15 @@ fn try_bind_rule(
                         if is_coef_imm {
                             return None; // immediate-coefficient MAC variant cannot take reg C
                         }
-                        if er.var.when.get("mode").and_then(|m| m.get("ge")).is_some()
+                        if (er.var.when.get("mode").and_then(|m| m.get("ge")).is_some()
+                            || er.var.when.get("modeY").and_then(|m| m.get("ge")).is_some())
                             && name == "Y"
                         {
-                            return None; // immediate-only variant (`absyi`, `and1i`, etc.)
+                            // immediate-only variant (`absyi`, `and1i`, ...) and the
+                            // law-24 veto: y-family macs (`mac_p1p2c0y`/`wp2c0y`,
+                            // `modeY >= 1`) execute a PRODUCT-LESS adder for
+                            // REGISTER Y — bind only real immediates.
+                            return None;
                         }
                         field_to_in_val.insert(name.as_str(), v);
                         apply_isa_reg_restrictions(er, name, v, &mut fixed_regs);
@@ -1931,10 +1936,11 @@ fn try_bind_rule(
                         if is_coef_imm {
                             return None; // immediate-coefficient MAC variant cannot take negated reg C
                         }
-                        if er.var.when.get("mode").and_then(|m| m.get("ge")).is_some()
+                        if (er.var.when.get("mode").and_then(|m| m.get("ge")).is_some()
+                            || er.var.when.get("modeY").and_then(|m| m.get("ge")).is_some())
                             && name == "Y"
                         {
-                            return None; // immediate-only variant
+                            return None; // immediate-only variant / law-24 y-form veto
                         }
                         if !field_supports_negation(er, name) {
                             return None;

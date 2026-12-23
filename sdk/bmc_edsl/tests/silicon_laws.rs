@@ -1217,3 +1217,72 @@ fn law27_field_form_site_domain() {
     assert!(saw_field && saw_data, "both store sites must be present in the export");
 }
 
+
+// Law 24 binding-level pin (2026-12-24): the y-family product forms
+// (`mac_p1p2c0y`/`mac_p1p2wp2c0y`, `modeY >= 1`) must NEVER receive a
+// register Y: register Y executes the product-less 3-term adder (DSP5
+// probe). The scheduler export must offer these candidates only when the
+// product's Y operand is a real immediate.
+
+#[test]
+fn law24_yform_refuses_register_y_at_binding_level() {
+    // Product with REGISTER Y.
+    let mut pk = ProbeKernel::new("law24_regY");
+    let a = pk.ld(0x0300);
+    let b = pk.ld(0x0310);
+    // `X*Y + W` shape so the product form `mac_p1` (register Y) is legal.
+    let c = pk.ld(0x0320);
+    pk.push(Op::Mac {
+        p1: Some(MacTerm::Product(Operand::Val(a), Operand::Val(b))),
+        neg_p1: false,
+        w: Some(Operand::Val(c)),
+        p2: None,
+        half: false,
+        w_mul_c: false,
+    });
+    let k = pk.finish();
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export reg-Y mac kernel");
+    for blk in &exported.blocks {
+        for inst in &blk.insts {
+            let mn: Vec<&str> = inst.candidates.iter().map(|c| c.mnemonic.as_str()).collect();
+            for m in mn.iter() {
+                assert!(
+                    !m.ends_with("c0y"),
+                    "y-family imm-Y form {m} offered with REGISTER Y (law 24 product-absence trap)"
+                );
+            }
+        }
+    }
+
+    // Product with IMMEDIATE Y: the imm-Y form must be offered.
+    let mut pk = ProbeKernel::new("law24_immY");
+    let a = pk.ld(0x0300);
+    // `X*Yimm + W + Z` shape for the `mac_p1p2c0y` rule (inputs
+    // [X, Y, W, Z], p2 single, `w_mul_c = false`).
+    let c = pk.ld(0x0320);
+    pk.push(Op::Mac {
+        p1: Some(MacTerm::Product(Operand::Val(a), Operand::Imm(w(0.5), ImmWidth::Imm16))),
+        neg_p1: false,
+        w: Some(Operand::Val(c)),
+        p2: Some(MacTerm::Single(Operand::Val(c))),
+        half: false,
+        w_mul_c: false,
+    });
+    let k = pk.finish();
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export imm-Y mac kernel");
+    let offered: Vec<&str> = exported.blocks.iter()
+        .flat_map(|b| b.insts.iter())
+        .flat_map(|i| i.candidates.iter().map(|c| c.mnemonic.as_str()))
+        .collect();
+    assert!(
+        offered.iter().any(|m| m.ends_with("c0y")),
+        "imm-Y product form must be offered for immediate Y: {offered:?}"
+    );
+}
