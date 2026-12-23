@@ -171,23 +171,39 @@ pub struct StereoCells {
     pub base: u16,
     pub len: u16,
     pub stride: u16,
-    /// Distance between consecutive element pairs.
+    /// Distance between consecutive element pairs (L-side run pitch).
     pub elem_stride: u16,
+    /// R-side run pitch; equals `elem_stride` in every classic form, and
+    /// only `split` runs (separate L/R bases, e.g. the seg42 resonator
+    /// state in `Bank0[b0 + 10i]` / `Bank1[b1 + 12i]`) diverge.
+    pub r_stride: u16,
 }
 impl StereoCells {
     pub const fn at(base: u16, len: u16) -> Self {
-        Self { base, len, stride: len, elem_stride: 1 }
+        Self { base, len, stride: len, elem_stride: 1, r_stride: 1 }
     }
     pub const fn with_stride(base: u16, len: u16, stride: u16) -> Self {
-        Self { base, len, stride, elem_stride: 1 }
+        Self { base, len, stride, elem_stride: 1, r_stride: 1 }
     }
     /// Interleaved run of `len` L/R pairs: L at `base + 2i`, R at `base + 2i + 1`.
     pub const fn interleaved(base: u16, len: u16) -> Self {
-        Self { base, len, stride: 1, elem_stride: 2 }
+        Self { base, len, stride: 1, elem_stride: 2, r_stride: 2 }
     }
     /// Stereo cell pairs with no per-channel run (single L/R cell pair).
     pub const fn pair(base: u16) -> Self {
-        Self { base, len: 1, stride: 1, elem_stride: 1 }
+        Self { base, len: 1, stride: 1, elem_stride: 1, r_stride: 1 }
+    }
+    /// Split-bank pair run: L at `l_base + l_stride*i`, R at
+    /// `r_base + r_stride*i` (the seg42 resonator idiom: state runs live
+    /// in different banks with different pitches).
+    pub const fn split(
+        l_base: u16,
+        r_base: u16,
+        len: u16,
+        l_stride: u16,
+        r_stride: u16,
+    ) -> Self {
+        Self { base: l_base, len, stride: r_base - l_base, elem_stride: l_stride, r_stride }
     }
 }
 
@@ -253,7 +269,11 @@ impl CellsView {
 impl StereoView {
     fn slot_ch(self, ch: usize, i: u16) -> Slot {
         assert!(i < self.desc.len, "StereoView index {i} out of bounds {}", self.desc.len);
-        let off = self.desc.elem_stride * i + if ch == 0 { 0 } else { self.desc.stride };
+        let off = if ch == 0 {
+            self.desc.elem_stride * i
+        } else {
+            self.desc.stride + self.desc.r_stride * i
+        };
         slot_at(self.desc.base + off)
     }
     pub fn get(self, i: u16) -> StereoSig {
@@ -316,7 +336,7 @@ impl StereoCells {
         self.base + self.elem_stride * i
     }
     pub fn r_at(self, i: u16) -> u16 {
-        self.l_at(i) + self.stride
+        self.base + self.stride + self.r_stride * i
     }
     pub fn contains_l(self, flat: u16) -> bool {
         self.len > 0 && flat >= self.base && {
@@ -325,7 +345,11 @@ impl StereoCells {
         }
     }
     pub fn contains_r(self, flat: u16) -> bool {
-        self.len > 0 && flat >= self.base + self.stride && self.contains_l(flat - self.stride)
+        let rb = self.base + self.stride;
+        self.len > 0 && flat >= rb && {
+            let d = flat - rb;
+            d % self.r_stride == 0 && d / self.r_stride < self.len
+        }
     }
 }
 impl ParamsCells {
