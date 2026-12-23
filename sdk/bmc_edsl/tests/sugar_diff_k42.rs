@@ -47,3 +47,120 @@ fn k42_resonator_bank_ext_sugar_is_bit_exact() {
         32,
     );
 }
+
+#[test]
+fn k42_stage1_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_stage1(),
+        &build_k42_stage1_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_stage1_tail_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_stage1_tail(),
+        &build_k42_stage1_tail_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_resonator_gain_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_resonator_gain(),
+        &build_k42_resonator_gain_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_resonator_gain_ext_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_resonator_gain_ext(),
+        &build_k42_resonator_gain_ext_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_synth_bank_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_synth_bank(),
+        &build_k42_synth_bank_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_synth_bank_ext_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_synth_bank_ext(),
+        &build_k42_synth_bank_ext_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_output_sum_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_output_sum(),
+        &build_k42_output_sum_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_output_tail_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_output_tail(),
+        &build_k42_output_tail_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_final_mix_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_final_mix(),
+        &build_k42_final_mix_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_wet_dry_mix_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_wet_dry_mix(),
+        &build_k42_wet_dry_mix_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_mix_loop_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_mix_loop(),
+        &build_k42_mix_loop_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_tap_filters_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_tap_filters(),
+        &build_k42_tap_filters_baseline(),
+        32,
+    );
+}
+
+#[test]
+fn k42_tap_envelopes_sugar_is_bit_exact() {
+    common::assert_bit_exact(
+        &build_k42_tap_envelopes(),
+        &build_k42_tap_envelopes_baseline(),
+        32,
+    );
+}
