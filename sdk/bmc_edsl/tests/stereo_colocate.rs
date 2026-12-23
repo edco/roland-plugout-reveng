@@ -31,12 +31,16 @@ fn exact0(deps: &[bmc_edsl::sched_export::DepEdgeJson]) -> usize {
 fn sugar_pairs_export_as_exact0_edges_and_gate_off_clean() {
     #[allow(dead_code)]
     mod k845 {
-        include!("../examples/k845_comp.rs");
+        include!("../../../../mc-1r1/dsp/k845_comp.rs");
+    }
+    #[allow(dead_code)]
+    mod k845_base {
+        include!("../../../../mc-1r1/dsp/baselines/k845_comp_baselines.rs");
     }
     let sugar = k845::seg0845();
     let on = export(&sugar, &ExportConfig::default());
     let off = export(&sugar, &ExportConfig { stereo_colocate: false, ..ExportConfig::default() });
-    let base = k845::seg0845_baseline();
+    let base = k845_base::seg0845_baseline();
     let base = export(&base, &ExportConfig::default());
 
     let on_n = exact0(&on.blocks[0].deps);

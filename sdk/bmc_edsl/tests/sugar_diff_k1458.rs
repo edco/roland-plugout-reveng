@@ -7,8 +7,13 @@
 mod common;
 
 mod k1458_example {
-    include!("../examples/k1458_fx.rs");
+    include!("../../../../mc-1r1/dsp/k1458_fx.rs");
 }
+#[allow(dead_code)]
+mod k1458_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k1458_fx_baselines.rs");
+}
+use k1458_baselines::seg1458_baseline;
 use k1458_example::*;
 
 #[test]

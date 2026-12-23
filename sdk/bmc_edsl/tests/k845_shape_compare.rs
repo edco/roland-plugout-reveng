@@ -14,9 +14,14 @@ use bmc_edsl::system::{CoreId, DspSystem};
 
 #[allow(dead_code)]
 mod k845_example {
-    include!("../examples/k845_comp.rs");
+    include!("../../../../mc-1r1/dsp/k845_comp.rs");
 }
-use k845_example::{seg0845, seg0845_baseline};
+#[allow(dead_code)]
+mod k845_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k845_comp_baselines.rs");
+}
+use k845_example::seg0845;
+use k845_baselines::seg0845_baseline;
 
 fn run_py_pipeline(
     name: &str,

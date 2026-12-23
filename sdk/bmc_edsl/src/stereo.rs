@@ -220,6 +220,26 @@ impl ParamsCells {
     }
 }
 
+/// A modulo-folded parameter table in PLACEMENT-NEUTRAL form: the fold
+/// `base + i % len` lives on the descriptor (not at the call site), and the
+/// slot load is emitted at the call site — unlike `ParamsView`, which
+/// pre-emits all loads at construction. For kernels whose coefficient-load
+/// placement is scheduler-tuned (seg42), this is the fold idiom to name.
+#[derive(Copy, Clone, Debug)]
+pub struct FoldCells {
+    pub base: u16,
+    pub len: u16,
+}
+impl FoldCells {
+    pub const fn at(base: u16, len: u16) -> Self {
+        Self { base, len }
+    }
+    /// Flat address of folded element `i`.
+    pub const fn addr(self, i: u16) -> u16 {
+        self.base + i % self.len
+    }
+}
+
 // =============================================================================
 // Emitter views (construct via `KernelBuilder` methods / `k.view*`)
 // =============================================================================

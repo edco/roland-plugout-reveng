@@ -11,7 +11,7 @@ use bmc_edsl::system::{CoreId, DspSystem};
 
 #[allow(dead_code)]
 mod k1458_example {
-    include!("../examples/k1458_fx.rs");
+    include!("../../../../mc-1r1/dsp/k1458_fx.rs");
 }
 
 fn export() -> serde_json::Value {

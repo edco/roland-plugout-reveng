@@ -5,7 +5,7 @@ use bmc_edsl::bridge_validate::{IsaDoc, validate_bridge};
 
 #[allow(dead_code)]
 mod k845_example {
-    include!("../examples/k845_comp.rs");
+    include!("../../../../mc-1r1/dsp/k845_comp.rs");
 }
 
 #[allow(dead_code)]

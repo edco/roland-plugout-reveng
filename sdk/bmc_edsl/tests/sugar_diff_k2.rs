@@ -6,8 +6,13 @@
 mod common;
 
 mod k2_example {
-    include!("../examples/k2_dsp2.rs");
+    include!("../../../../mc-1r1/dsp/k2_dsp2.rs");
 }
+#[allow(dead_code)]
+mod k2_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k2_dsp2_baselines.rs");
+}
+use k2_baselines::*;
 use k2_example::*;
 
 #[test]

@@ -15,15 +15,27 @@ use bmc_edsl::system::{CoreId, DspSystem};
 
 #[allow(dead_code)]
 mod k1458_example {
-    include!("../examples/k1458_fx.rs");
+    include!("../../../../mc-1r1/dsp/k1458_fx.rs");
+}
+#[allow(dead_code)]
+mod k1458_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k1458_fx_baselines.rs");
 }
 #[allow(dead_code)]
 mod k2_example {
-    include!("../examples/k2_dsp2.rs");
+    include!("../../../../mc-1r1/dsp/k2_dsp2.rs");
+}
+#[allow(dead_code)]
+mod k2_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k2_dsp2_baselines.rs");
 }
 #[allow(dead_code)]
 mod k1_example {
     include!("../../../../mc-1r1/dsp/k1_dsp0.rs");
+}
+#[allow(dead_code)]
+mod k1_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k1_dsp0_baselines.rs");
 }
 
 fn root() -> &'static Path {
@@ -137,11 +149,11 @@ fn measure(label: &str, core: CoreId, kernel: Kernel, _mark: ()) {
 #[test]
 fn stereo_shape_census() {
     measure("c_k1458_sugar", CoreId::Dsp5, k1458_example::seg1458(), ());
-    measure("c_k1458_base", CoreId::Dsp5, k1458_example::seg1458_baseline(), ());
+    measure("c_k1458_base", CoreId::Dsp5, k1458_baselines::seg1458_baseline(), ());
     measure("c_k2_sugar", CoreId::Dsp2, k2_example::build_k2_dsp2(), ());
-    measure("c_k2_base", CoreId::Dsp2, k2_example::build_k2_dsp2_baseline(), ());
+    measure("c_k2_base", CoreId::Dsp2, k2_baselines::build_k2_dsp2_baseline(), ());
     measure("c_k2strip_sugar", CoreId::Dsp2, k2_example::build_k2_voice_strip(), ());
-    measure("c_k2strip_base", CoreId::Dsp2, k2_example::build_k2_voice_strip_baseline(), ());
+    measure("c_k2strip_base", CoreId::Dsp2, k2_baselines::build_k2_voice_strip_baseline(), ());
     measure("c_k1_sugar", CoreId::Dsp0, k1_example::build_k1_dsp0(), ());
-    measure("c_k1_base", CoreId::Dsp0, k1_example::build_k1_dsp0_baseline(), ());
+    measure("c_k1_base", CoreId::Dsp0, k1_baselines::build_k1_dsp0_baseline(), ());
 }

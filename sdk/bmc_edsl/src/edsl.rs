@@ -140,7 +140,7 @@ pub mod prelude {
     pub use crate::numfmt::{DspWord, ImmWidth};
     pub use crate::program::{Program, SubPlacement};
     pub use crate::stereo::{
-        Cells, CellsView, ParamsCells, ParamsView, StereoCells, StereoSig, StereoView,
+        Cells, CellsView, FoldCells, ParamsCells, ParamsView, StereoCells, StereoSig, StereoView,
     };
 }
 
@@ -514,6 +514,13 @@ impl KernelBuilder {
 
     pub fn slot(&mut self, flat_addr: u16) -> Slot {
         Slot(MemRef::Fixed(MemAddr::from_flat(flat_addr)))
+    }
+
+    /// Slot of folded element `i` of a [`crate::stereo::FoldCells`] table
+    /// (`base + i % len`): the fold lives on the layout descriptor, the load
+    /// stays at the call site (placement-neutral).
+    pub fn slot_folded(&mut self, table: crate::stereo::FoldCells, i: u16) -> Slot {
+        self.slot(table.addr(i))
     }
 
     // --- Stereo / slot-array views (`stereo` module; pure sugar) ---

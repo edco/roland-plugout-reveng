@@ -1,7 +1,7 @@
 //! MC-101 GLOBAL cell layout: cells whose semantics are shared across DSP
 //! segment programs, plus the hardware-contract regions (documentation +
 //! census anchors). Segment-private state belongs in each segment's layout
-//! table (see `examples/k845_comp.rs`); this module is the ONLY place a
+//! table (see `mc-1r1/dsp/k845_comp.rs`); this module is the ONLY place a
 //! cross-program cell may be named.
 //!
 //! Grounded 2026-12-23 by census over all `mc-1r1/dsp` kernels: the only

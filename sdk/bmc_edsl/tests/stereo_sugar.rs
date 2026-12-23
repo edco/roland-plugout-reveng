@@ -11,9 +11,14 @@ use bmc_edsl::numfmt::DspWord;
 
 #[allow(dead_code)]
 mod k845_example {
-    include!("../examples/k845_comp.rs");
+    include!("../../../../mc-1r1/dsp/k845_comp.rs");
 }
-use k845_example::{seg0845, seg0845_baseline, ENV_PARAMS, ENV_STATE, SMOOTH_STATE};
+#[allow(dead_code)]
+mod k845_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k845_comp_baselines.rs");
+}
+use k845_example::{seg0845, ENV_PARAMS, ENV_STATE, SMOOTH_STATE};
+use k845_baselines::seg0845_baseline;
 use bmc_edsl::mc101_layout::{VOICE_IN, VOICE_OUT};
 
 struct NullHooks;
@@ -154,4 +159,17 @@ fn seg0845_stereo_sugar_is_bit_exact_vs_baseline() {
     assert!(ENV_PARAMS.contains(0xc1f4) && ENV_PARAMS.contains(0xc1fa));
     assert!(ENV_STATE.contains(0x0080) && ENV_STATE.contains(0x0085));
     assert!(SMOOTH_STATE.contains(0x0086) && SMOOTH_STATE.contains(0x0088));
+}
+
+// `FoldCells`: the modulo-fold addressing lives on the descriptor; the
+// address math is `base + i % len` (the seg42 `c1b5 + i % 8` idiom).
+#[test]
+fn fold_cells_descriptor_math() {
+    use bmc_edsl::stereo::FoldCells;
+    let t = FoldCells::at(0xc1b5, 8);
+    assert_eq!(t.addr(0), 0xc1b5);
+    assert_eq!(t.addr(7), 0xc1bc);
+    assert_eq!(t.addr(8), 0xc1b5);
+    assert_eq!(t.addr(15), 0xc1bc);
+    assert_eq!(t.addr(23), 0xc1bc);
 }

@@ -12,7 +12,7 @@ use bmc_edsl::system::{CoreId, DspSystem, IomdWindow};
 
 #[allow(dead_code)]
 mod k845_example {
-    include!("../examples/k845_comp.rs");
+    include!("../../../../mc-1r1/dsp/k845_comp.rs");
 }
 
 #[allow(dead_code)]
@@ -23,7 +23,7 @@ mod chorus_example {
 
 #[allow(dead_code)]
 mod k1458_example {
-    include!("../examples/k1458_fx.rs");
+    include!("../../../../mc-1r1/dsp/k1458_fx.rs");
 }
 
 fn load_isa_and_bridge() -> (PathBuf, IsaDoc, BridgeSpec, ValidatedIsa) {
@@ -395,7 +395,7 @@ fn e2e_dpc_ldb5d_table_load_roundtrip() {
     );
 }
 
-#[path = "../examples/k2_dsp2.rs"]
+#[path = "../../../../mc-1r1/dsp/k2_dsp2.rs"]
 mod k2_dsp2;
 
 #[test]

@@ -10,6 +10,11 @@ mod common;
 mod k42_dsp5_example {
     include!("../../../../mc-1r1/dsp/k42_dsp5.rs");
 }
+#[allow(dead_code)]
+mod k42_baselines {
+    include!("../../../../mc-1r1/dsp/baselines/k42_dsp5_baselines.rs");
+}
+use k42_baselines::*;
 use k42_dsp5_example::*;
 
 #[test]
