@@ -139,6 +139,9 @@ pub mod prelude {
     pub use crate::ir::{CallTarget, CondCode, FlagGroup, HReg, Kernel, MemBank, RegAbi};
     pub use crate::numfmt::{DspWord, ImmWidth};
     pub use crate::program::{Program, SubPlacement};
+    pub use crate::stereo::{
+        Cells, CellsView, ParamsCells, ParamsView, StereoCells, StereoSig, StereoView,
+    };
 }
 
 // =============================================================================
@@ -327,6 +330,10 @@ pub fn mac_half(p1: MacArg, neg_p1: bool, w: Option<Sig>, p2: MacArg) -> Sig {
 }
 
 impl Slot {
+    pub(crate) fn from_ref(r: MemRef) -> Self {
+        Self(r)
+    }
+
     pub fn mem_ref(self) -> MemRef { self.0 }
 
     pub fn get(self) -> Sig {
@@ -502,6 +509,37 @@ impl KernelBuilder {
 
     pub fn slot(&mut self, flat_addr: u16) -> Slot {
         Slot(MemRef::Fixed(MemAddr::from_flat(flat_addr)))
+    }
+
+    // --- Stereo / slot-array views (`stereo` module; pure sugar) ---
+
+    /// Mono cell run: `v[i]` loads, `v.set(i, s)` stores.
+    pub fn cells(&mut self, len: u16, base: u16) -> crate::stereo::CellsView {
+        crate::stereo::CellsView { desc: crate::stereo::Cells::at(base, len) }
+    }
+    /// Stereo cell pair run, stock `stride = len` convention (R = L + len).
+    pub fn stereo(&mut self, len: u16, base: u16) -> crate::stereo::StereoView {
+        crate::stereo::StereoView { desc: crate::stereo::StereoCells::at(base, len) }
+    }
+    /// Stereo cell pair run with explicit inter-channel stride.
+    pub fn stereo_s(&mut self, len: u16, base: u16, stride: u16) -> crate::stereo::StereoView {
+        crate::stereo::StereoView {
+            desc: crate::stereo::StereoCells::with_stride(base, len, stride),
+        }
+    }
+    /// Coefficient-table view: `v[i]` == `slot(base + i % len)`.
+    pub fn params(&mut self, len: u16, base: u16) -> crate::stereo::ParamsView {
+        crate::stereo::ParamsView { desc: crate::stereo::ParamsCells::at(base, len) }
+    }
+    /// Emitter view for a layout-table [`Cells`](crate::stereo::Cells) descriptor.
+    pub fn view(&mut self, desc: crate::stereo::Cells) -> crate::stereo::CellsView {
+        crate::stereo::CellsView { desc }
+    }
+    pub fn view_stereo(&mut self, desc: crate::stereo::StereoCells) -> crate::stereo::StereoView {
+        crate::stereo::StereoView { desc }
+    }
+    pub fn view_params(&mut self, desc: crate::stereo::ParamsCells) -> crate::stereo::ParamsView {
+        crate::stereo::ParamsView { desc }
     }
 
     pub fn bank0_ring<const N: usize>(&mut self, addrs: [u16; N]) -> Ring<N> {

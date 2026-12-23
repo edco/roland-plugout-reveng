@@ -1,0 +1,273 @@
+//! Stereo pairs, slot-array views, and layout cell descriptors.
+//!
+//! Motivation (k42 raw-bundle program, 2026-12-23): the stock bundle stream
+//! is stereo ALL THE WAY through — 129/129 `0x8f0b` bundles are the same mac
+//! shape instantiated on the L/R channel pair, `f6` ring phases are stereo
+//! pointer pairs, and stock's per-bundle density (4.99 units vs our port's
+//! 4.03) comes from co-scheduling exactly those pairs. The kernel source
+//! should express the pairing ONCE (`s = tree(a[i], b[i])` yields both
+//! channels) so lowering/candidate generation can see the pair structure,
+//! instead of the `_l`/`_r` duality duplicating every expression tree.
+//!
+//! This module is pure sugar over the existing IR statement stream:
+//! every `StereoSig` op emits the two scalar Ops in L-then-R order, and the
+//! views emit exactly the `LoadDirect`/`StoreDirect` statements the
+//! hand-written port emitted, at the same addresses. No new IR ops, no
+//! scheduler requirements; mono code is unaffected.
+//!
+//! Pair linkage (co-locate edges into the scheduler) is a follow-up step;
+//! the types here carry the structure that step will consume.
+
+use crate::edsl::{IntoSig, Poked, Sig, Slot};
+use crate::ir::{MemAddr, MemRef};
+
+// =============================================================================
+// Stereo signal pairs
+// =============================================================================
+
+/// A pair of `Sig` values, L then R. Arithmetic on `StereoSig` applies the
+/// same op per channel (a `T: IntoSig` right-hand side is broadcast), i.e.
+/// the scalar expression tree is written once and instantiated twice.
+#[must_use = "stereo DSP signal pair is unused; wire it to a store, output, or downstream op"]
+#[derive(Copy, Clone, Debug)]
+pub struct StereoSig(pub [Sig; 2]);
+
+impl StereoSig {
+    pub fn new(l: Sig, r: Sig) -> Self {
+        Self([l, r])
+    }
+    pub fn l(self) -> Sig {
+        self.0[0]
+    }
+    pub fn r(self) -> Sig {
+        self.0[1]
+    }
+    /// Broadcast a mono signal to both channels.
+    pub fn splat(v: impl IntoSig) -> Self {
+        let s = v.into_sig();
+        Self([s, s])
+    }
+    pub fn round(self) -> Self {
+        Self([self.0[0].round(), self.0[1].round()])
+    }
+    pub fn abs(self) -> Self {
+        Self([self.0[0].abs(), self.0[1].abs()])
+    }
+    pub fn clamp_unit(self) -> Self {
+        Self([self.0[0].clamp_unit(), self.0[1].clamp_unit()])
+    }
+    pub fn clamp(self, lo: impl IntoSig, hi: impl IntoSig) -> Self {
+        let (lo, hi) = (lo.into_sig(), hi.into_sig());
+        Self([self.0[0].clamp(lo, hi), self.0[1].clamp(lo, hi)])
+    }
+}
+
+/// Per-channel binary op helper.
+fn zip(
+    x: StereoSig,
+    y: StereoSig,
+    f: impl Fn(Sig, Sig) -> Sig,
+) -> StereoSig {
+    StereoSig([f(x.0[0], y.0[0]), f(x.0[1], y.0[1])])
+}
+
+impl core::ops::Add<StereoSig> for StereoSig {
+    type Output = StereoSig;
+    fn add(self, r: StereoSig) -> StereoSig {
+        zip(self, r, |a, b| a + b)
+    }
+}
+impl core::ops::Sub<StereoSig> for StereoSig {
+    type Output = StereoSig;
+    fn sub(self, r: StereoSig) -> StereoSig {
+        zip(self, r, |a, b| a - b)
+    }
+}
+impl core::ops::Mul<StereoSig> for StereoSig {
+    type Output = StereoSig;
+    fn mul(self, r: StereoSig) -> StereoSig {
+        zip(self, r, |a, b| a * b)
+    }
+}
+
+macro_rules! stereo_scalar_op {
+    ($t:ty) => {
+        impl core::ops::Add<$t> for StereoSig {
+            type Output = StereoSig;
+            fn add(self, r: $t) -> StereoSig {
+                let r = r.into_sig();
+                StereoSig([self.0[0] + r, self.0[1] + r])
+            }
+        }
+        impl core::ops::Sub<$t> for StereoSig {
+            type Output = StereoSig;
+            fn sub(self, r: $t) -> StereoSig {
+                let r = r.into_sig();
+                StereoSig([self.0[0] - r, self.0[1] - r])
+            }
+        }
+        impl core::ops::Mul<$t> for StereoSig {
+            type Output = StereoSig;
+            fn mul(self, r: $t) -> StereoSig {
+                let r = r.into_sig();
+                StereoSig([self.0[0] * r, self.0[1] * r])
+            }
+        }
+    };
+}
+stereo_scalar_op!(Sig);
+stereo_scalar_op!(Poked);
+stereo_scalar_op!(f64);
+
+// =============================================================================
+// Layout cell descriptors (const-constructible: segment/global layout tables)
+// =============================================================================
+
+/// A mono run of `len` fixed cells starting at flat address `base`.
+#[derive(Copy, Clone, Debug)]
+pub struct Cells {
+    pub base: u16,
+    pub len: u16,
+}
+impl Cells {
+    pub const fn at(base: u16, len: u16) -> Self {
+        Self { base, len }
+    }
+}
+
+/// A stereo cell pair: L at `base + i`, R at `base + stride + i`, `len`
+/// elements per channel. The stock MC-101 convention `stride = len`
+/// (e.g. the 16-channel bus at `0x2520`/`0x2530`, the biquad state at
+/// `0x0089..0x008c` / `0x008d..0x0090`) is the `at` constructor; coefficient
+/// tables interleave wider (e.g. `0xc127`/`0xc147`, stride 32) and must use
+/// `with_stride` so the layout table stays truthful.
+#[derive(Copy, Clone, Debug)]
+pub struct StereoCells {
+    pub base: u16,
+    pub len: u16,
+    pub stride: u16,
+}
+impl StereoCells {
+    pub const fn at(base: u16, len: u16) -> Self {
+        Self { base, len, stride: len }
+    }
+    pub const fn with_stride(base: u16, len: u16, stride: u16) -> Self {
+        Self { base, len, stride }
+    }
+    /// Stereo cell pairs with no per-channel run (single L/R cell pair).
+    pub const fn pair(base: u16) -> Self {
+        Self { base, len: 1, stride: 1 }
+    }
+}
+
+/// A parameter table: `len` cells at `base`, indexed with the stock modulo
+/// fold `base + i % len` (the `c1b5 + i % 8` coefficient-table idiom).
+#[derive(Copy, Clone, Debug)]
+pub struct ParamsCells {
+    pub base: u16,
+    pub len: u16,
+}
+impl ParamsCells {
+    pub const fn at(base: u16, len: u16) -> Self {
+        Self { base, len }
+    }
+}
+
+// =============================================================================
+// Emitter views (construct via `KernelBuilder` methods / `k.view*`)
+// =============================================================================
+
+fn slot_at(flat: u16) -> Slot {
+    Slot::from_ref(MemRef::Fixed(MemAddr::from_flat(flat)))
+}
+
+/// Emitter view of a [`Cells`] run: `v[i]` loads, `v.set(i, s)` stores.
+#[derive(Copy, Clone, Debug)]
+pub struct CellsView {
+    pub desc: Cells,
+}
+
+/// Emitter view of a [`StereoCells`] pair: `v[i]` emits the L load then the
+/// R load (matching the hand-written `_l`/`_r` statement order), `v.set`
+/// stores L then R.
+#[derive(Copy, Clone, Debug)]
+pub struct StereoView {
+    pub desc: StereoCells,
+}
+
+/// Emitter view of a [`ParamsCells`] table: `v[i]` == `slot(base + i % len)`.
+#[derive(Copy, Clone, Debug)]
+pub struct ParamsView {
+    pub desc: ParamsCells,
+}
+
+impl CellsView {
+    fn slot(self, i: u16) -> Slot {
+        assert!(i < self.desc.len, "CellsView index {i} out of bounds {}", self.desc.len);
+        slot_at(self.desc.base + i)
+    }
+    pub fn get(self, i: u16) -> Sig {
+        self.slot(i).get()
+    }
+    pub fn set(self, i: u16, v: impl IntoSig) {
+        self.slot(i).set(v)
+    }
+}
+
+impl StereoView {
+    fn slot_ch(self, ch: usize, i: u16) -> Slot {
+        assert!(i < self.desc.len, "StereoView index {i} out of bounds {}", self.desc.len);
+        let off = if ch == 0 { i } else { self.desc.stride + i };
+        slot_at(self.desc.base + off)
+    }
+    pub fn get(self, i: u16) -> StereoSig {
+        StereoSig([self.slot_ch(0, i).get(), self.slot_ch(1, i).get()])
+    }
+    pub fn set(self, i: u16, v: StereoSig) {
+        self.slot_ch(0, i).set(v.l());
+        self.slot_ch(1, i).set(v.r());
+    }
+    pub fn set_l(self, i: u16, v: impl IntoSig) {
+        self.slot_ch(0, i).set(v)
+    }
+    pub fn set_r(self, i: u16, v: impl IntoSig) {
+        self.slot_ch(1, i).set(v)
+    }
+}
+
+impl ParamsView {
+    pub fn get(self, i: u16) -> Sig {
+        slot_at(self.desc.base + i % self.desc.len).get()
+    }
+}
+
+// NOTE: `Index`/`IndexMut` are deliberately NOT implemented: `Index::index`
+// must return `&Self::Output`, and emitting views produce owned, ephemeral
+// `Sig` values. The emitter API is `.get(i)` / `.set(i, v)`.
+
+// =============================================================================
+// Non-emitting address set helpers (layout audit / overlap checks / census)
+// =============================================================================
+
+impl Cells {
+    pub fn contains(self, flat: u16) -> bool {
+        self.base <= flat && flat - self.base < self.len
+    }
+}
+impl StereoCells {
+    pub fn contains(self, flat: u16) -> bool {
+        self.contains_l(flat) || self.contains_r(flat)
+    }
+    pub fn contains_l(self, flat: u16) -> bool {
+        self.base <= flat && flat - self.base < self.len
+    }
+    pub fn contains_r(self, flat: u16) -> bool {
+        let r = self.base + self.stride;
+        r <= flat && flat - r < self.len
+    }
+}
+impl ParamsCells {
+    pub fn contains(self, flat: u16) -> bool {
+        self.base <= flat && flat - self.base < self.len
+    }
+}

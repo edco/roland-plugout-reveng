@@ -7,6 +7,8 @@ pub mod bridge;
 pub mod bridge_validate;
 pub mod lift;
 pub mod edsl;
+pub mod stereo;
+pub mod mc101_layout;
 pub mod program;
 pub mod system;
 pub mod sched_export;
