@@ -1793,7 +1793,12 @@ hreg = 4
 [[rules]]
 family = "transfer"
 mnemonic = "stb1_70"
-policy = "lift_only"
+# T4 promotion (2026-12-24): bank1[h4 + Y] <- r(R-8), mode 0x70, law
+# ALREADY silicon-measured (isa.json P8-S2 2026-12-15: st->B1[2]=3.625
+# with h4=0). Stock corpus x12/4 segs (seg24/27 co-bundles
+# `stidx_h4 r1, 0 | stb1_70 r1, 0`, word 0x9700). Sim pin
+# `silicon_laws::law30_stb1_70_bank1_h4_emission`.
+policy = "both"
 [rules.action]
 kind = "map"
 op = "store_indexed"

@@ -1301,3 +1301,45 @@ fn law24_yform_refuses_register_y_at_binding_level() {
         "imm-Y product form must be offered for immediate Y: {offered:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Law 30 (T4, 2026-12-24): `stb1_70` = bank1[h4 + Y] <- r(R-8), mode 0x70
+// (isa.json P8-S2 2026-12-15 silicon-measured: st->B1[2]=3.625 with h4=0).
+// Stock corpus x12/4 segs (seg24/27: `stidx_h4 r1, 0 | stb1_70 r1, 0`).
+// Promotion pins: sim executes the indexed-store law, export offers the
+// candidate at legal sites, bridge policy stays `both`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law30_stb1_70_bank1_h4_emission() {
+    // Semantic law (P8-S2): h4 = 0, Y = 2 -> B1[2] <- 3.625.
+    let k = build_kernel("law30_stb1_70", |kb| {
+        kb.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(0));
+        kb.store_indexed(MemBank::Bank1, HReg::H4, 2, w(3.625));
+    });
+    let mut state = MachineState::new(0x0800, 0x0010);
+    Interpreter::new(McHooks).step(&k, &mut state).expect("law30 kernel must run");
+    assert_eq!(
+        state.read_mem(MemAddr { bank: MemBank::Bank1, offset: 2 }),
+        w(3.625),
+        "stb1_70 law: bank1[h4 + Y] <- r (P8-S2: h4=0, Y=2 -> B1[2])"
+    );
+
+    // Bridge policy + export offer.
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let r = bridge.rules.iter().find(|r| r.mnemonic == "stb1_70").expect("stb1_70 rule");
+    assert_eq!(r.policy, bmc_edsl::bridge::LoweringPolicy::Both, "stb1_70 must stay promoted (T4)");
+
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export law30 kernel");
+    let offered: Vec<&str> = exported.blocks.iter()
+        .flat_map(|b| b.insts.iter())
+        .flat_map(|i| i.candidates.iter().map(|c| c.mnemonic.as_str()))
+        .collect();
+    assert!(
+        offered.contains(&"stb1_70"),
+        "bank1[h4 + Y<16] store must offer the stb1_70 form: {offered:?}"
+    );
+}
