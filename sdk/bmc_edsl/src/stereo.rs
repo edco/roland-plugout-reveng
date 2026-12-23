@@ -196,9 +196,14 @@ pub struct StereoView {
 }
 
 /// Emitter view of a [`ParamsCells`] table: `v[i]` == `slot(base + i % len)`.
-#[derive(Copy, Clone, Debug)]
+/// All table loads are PRE-EMITTED at view construction (sound because the
+/// poke page is write-never; `BuilderState::check_params_write_never`
+/// enforces that contract at build time), which is what lets `Index` hand
+/// out `&Sig` references into owned storage.
+#[derive(Clone, Debug)]
 pub struct ParamsView {
     pub desc: ParamsCells,
+    pub(crate) loads: Vec<Sig>,
 }
 
 impl CellsView {
@@ -236,14 +241,24 @@ impl StereoView {
 }
 
 impl ParamsView {
-    pub fn get(self, i: u16) -> Sig {
-        slot_at(self.desc.base + i % self.desc.len).get()
+    pub fn get(&self, i: u16) -> Sig {
+        self.loads[(i % self.desc.len) as usize]
     }
 }
 
-// NOTE: `Index`/`IndexMut` are deliberately NOT implemented: `Index::index`
-// must return `&Self::Output`, and emitting views produce owned, ephemeral
-// `Sig` values. The emitter API is `.get(i)` / `.set(i, v)`.
+impl core::ops::Index<u16> for ParamsView {
+    type Output = Sig;
+    fn index(&self, i: u16) -> &Sig {
+        &self.loads[(i % self.desc.len) as usize]
+    }
+}
+
+// NOTE: `IndexMut` is deliberately NOT implemented for emitting views (the
+// assignment place must pre-exist; a view produces ephemeral Sigs, and the
+// store must be emitted AT the statement point -> `.set(i, v)`). `Index` IS
+// implemented for `ParamsView` (pre-emitted, write-never-enforced) because
+// it can return `&Sig` into owned storage; emitting views (Cells/Stereo)
+// keep `.get(i)` so the load stays at its program point.
 
 // =============================================================================
 // Non-emitting address set helpers (layout audit / overlap checks / census)

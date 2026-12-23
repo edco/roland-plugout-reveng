@@ -527,9 +527,12 @@ impl KernelBuilder {
             desc: crate::stereo::StereoCells::with_stride(base, len, stride),
         }
     }
-    /// Coefficient-table view: `v[i]` == `slot(base + i % len)`.
+    /// Coefficient-table view: `v[i]` == `slot(base + i % len)`. All `len`
+    /// loads are pre-emitted at construction (legal because params are
+    /// write-never, enforced by `check_params_write_never`), which is what
+    /// lets `Index` hand out `&Sig` references.
     pub fn params(&mut self, len: u16, base: u16) -> crate::stereo::ParamsView {
-        crate::stereo::ParamsView { desc: crate::stereo::ParamsCells::at(base, len) }
+        self.view_params(crate::stereo::ParamsCells::at(base, len))
     }
     /// Emitter view for a layout-table [`Cells`](crate::stereo::Cells) descriptor.
     pub fn view(&mut self, desc: crate::stereo::Cells) -> crate::stereo::CellsView {
@@ -539,7 +542,11 @@ impl KernelBuilder {
         crate::stereo::StereoView { desc }
     }
     pub fn view_params(&mut self, desc: crate::stereo::ParamsCells) -> crate::stereo::ParamsView {
-        crate::stereo::ParamsView { desc }
+        with_ctx(|c| c.params_tables.push((desc.base, desc.len)));
+        let loads = (0..desc.len)
+            .map(|i| self.slot(desc.base + i).get())
+            .collect();
+        crate::stereo::ParamsView { desc, loads }
     }
 
     pub fn bank0_ring<const N: usize>(&mut self, addrs: [u16; N]) -> Ring<N> {
@@ -1115,6 +1122,10 @@ struct BuilderState {
     poked_imms: Vec<PokedDecl>,
     ring_shifts: Vec<RingShift>,
     reg_abi: Option<RegAbi>,
+    /// Flat addresses of every `Slot::set`-style store target (audit).
+    fixed_store_targets: Vec<u16>,
+    /// Registered `params` tables `(base, len)`: write-never by contract.
+    params_tables: Vec<(u16, u16)>,
 }
 
 impl BuilderState {
@@ -1134,6 +1145,8 @@ impl BuilderState {
             poked_imms: Vec::new(),
             ring_shifts: Vec::new(),
             reg_abi: None,
+            fixed_store_targets: Vec::new(),
+            params_tables: Vec::new(),
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
@@ -1163,8 +1176,27 @@ impl BuilderState {
 
     fn note_store_target(&mut self, target: MemRef) {
         if let MemRef::Fixed(addr) = target {
+            self.fixed_store_targets.push(addr.to_flat());
             if addr.bank == MemBank::Bank7 {
                 self.required_core = CoreKind::Dspm;
+            }
+        }
+    }
+
+    /// Params tables model the host poke page: the kernel READS it and never
+    /// writes it, which is what licenses `ParamsView` pre-emitting all table
+    /// loads at view-construction time (eager read = value-identical only if
+    /// no store can interleave). Enforced here so the view's Index semantics
+    /// can never be silently violated by a later kernel edit.
+    fn check_params_write_never(&self) {
+        for &(base, len) in &self.params_tables {
+            for &t in &self.fixed_store_targets {
+                if base <= t && t - base < len {
+                    panic!(
+                        "params table {base:#06x}..{:#06x} is write-never,                          but cell {t:#06x} is a store target",
+                        base + len
+                    );
+                }
             }
         }
     }
@@ -1212,6 +1244,7 @@ struct Lowerer {
 
 impl Lowerer {
     fn new(st: BuilderState) -> Self {
+        st.check_params_write_never();
         let n = st.exprs.len();
         let out_blocks = (0..st.blocks.len())
             .map(|i| Block { id: BlockId(i as u32), params: Vec::new(), insts: Vec::new(), term: Terminator::Return })
