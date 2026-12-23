@@ -1397,3 +1397,52 @@ fn law30_shadow_spill_producer_gate() {
         "producer must pin the `mov r7, #16` shadow base value to r7 (law 30)"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Phase-4 density lever pin (2026-12-24): the builder folds `Mul(D,X)` +
+// single-use `Add(t,Y)` into ONE `ymacd` word (corrected law 14:
+// rD <- Y + D*X, live-verified 3/3, bridge `both`). Stock spells the
+// resonator self-multiply-accumulate as `ymacd` (x324 seg42 sec0); our
+// spelled-out mul+add shape is the measured +410 B-unit / +89 bundle
+// deficit. The producer MUST offer ymacd at such sites.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuse_ymacd_producer_offers_ymacd() {
+    // Statement form (not the edsl expression layer, which already fuses
+    // into `mad`): the Stage-B builder pass must fold Mul + single-use Add.
+    let mut pk = ProbeKernel::new("fuse_ymacd_pin");
+    let d = pk.ld(0x0300); // accumulator
+    let x = pk.ld(0x0301); // coefficient
+    let y = pk.ld(0x0302); // addend
+    let t = pk.push(Op::Mul(Operand::Val(d), Operand::Val(x)))[0];
+    let n = pk.push(Op::Add(Operand::Val(t), Operand::Val(y)))[0];
+    pk.st(0x0010, n);
+    let k = pk.finish();
+
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export fuse_ymacd kernel");
+
+    let mut ymacd_offers = 0;
+    let mut mul_offers = 0;
+    for blk in &exported.blocks {
+        for inst in &blk.insts {
+            for cand in &inst.candidates {
+                if cand.mnemonic == "ymacd" {
+                    ymacd_offers += 1;
+                }
+                if cand.mnemonic == "mul" {
+                    mul_offers += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ymacd_offers, 1,
+        "Mul(D,X) + single-use Add(t,Y) must fuse to ONE ymacd offer"
+    );
+    assert_eq!(mul_offers, 0, "the standalone mul must be consumed by the fusion");
+}

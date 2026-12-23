@@ -189,6 +189,12 @@ pub struct ExportConfig {
     /// Enable pre-scheduling register-pressure reduction (Stage A remat + Stage B spill).
     /// Set `false` for `--no-spill` strict mode.
     pub allow_spill: bool,
+    /// Phase-4 density lever (2026-12-24, ISA-PROMOTION-TICKETS item 6): fuse
+    /// `Mul(D,X)` -> `Add(t,Y)` (single-use product) into ONE `ymacd` word
+    /// (`rD <- Y + D*X`, law 14). Stock spells the resonator self-multiply-
+    /// accumulate as `ymacd` x324 (1 A-unit word); our IR spells it mul+add
+    /// (2 words, A+B units). Default ON.
+    pub fuse_ymacd: bool,
     /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
     /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
     /// addresses per block (threshold >= 6 sites) via `mov` copies where no
@@ -249,6 +255,7 @@ impl Default for ExportConfig {
             allow_mad_on_mac: true,
             preserve_imm_widths: false,
             allow_spill: true,
+            fuse_ymacd: true,
             fixed_load_dedup_cap: 0,
             max_live_regs: 8,
             scratch_pool: Vec::new(),
@@ -381,6 +388,13 @@ pub fn export_kernel_bundle(
             &mut next_val,
             &mut next_inst,
         );
+
+        // 1d'. Phase-4 density lever: fold `Mul(D,X)` + `Add(t,Y)` pairs into
+        // one `ymacd` word (`rD <- Y + D*X`, law 14, bridge `both`): stock's
+        // resonator spelling (1 A-unit word) vs our 2-word mul+add.
+        if cfg.fuse_ymacd {
+            fuse_ymacd(&mut work.blocks[bi]);
+        }
 
         // 1a''. Phase-4 lever: capped fixed-cell load dedup (k42 census: top
         // cells re-loaded 17-34x per unrolled program; cap bounds the added
@@ -3444,6 +3458,119 @@ fn reduce_register_pressure(
 /// Sink pure `LoadDirect` instructions immediately before their first consumer whenever
 /// no aliasing store intervenes. Single backward pass (O(N), guaranteed to terminate with
 /// no ping-pong when two loads feed the same consumer).
+/// Phase-4 density lever (2026-12-24): fold `t = Mul(D, X)` consumed ONLY by
+/// `rN = Add(t, Y)` into ONE `ymacd` op (`rD <- Y + D*X`, corrected law 14,
+/// live-verified 3/3, bridge policy `both`). Semantics are EXACT: the ymacd
+/// reads the same SSA values D, X, Y and writes `rN`. Legality is SSA
+/// purity - single-use product `t`, ungated pair, one result each. Saves one
+/// issued word (A-unit mul) and one B-unit add per site; stock spells the
+/// resonator self-multiply-accumulate this way (`ymacd` x324 in seg42 sec0).
+fn fuse_ymacd(blk: &mut Block) {
+    // value -> producing instruction index
+    let mut producer: BTreeMap<u32, usize> = BTreeMap::new();
+    for (j, inst) in blk.insts.iter().enumerate() {
+        if inst.results.len() == 1 {
+            producer.insert(inst.results[0].0, j);
+        }
+    }
+    // SSA use counts (block-local).
+    let mut uses: BTreeMap<u32, usize> = BTreeMap::new();
+    for inst in &blk.insts {
+        for v in inst_reads(inst) {
+            *uses.entry(v).and_modify(|c| *c += 1).or_insert(1);
+        }
+    }
+
+    let mut drop: Vec<usize> = Vec::new();
+    let dbg = std::env::var("FUSE_YMACD_DEBUG").is_ok();
+    let mut n_add = 0usize;
+    let mut n_t_val = 0usize;
+    let mut n_prod_found = 0usize;
+    let mut n_mul_ok = 0usize;
+    for i in 0..blk.insts.len() {
+        let (l, r) = match &blk.insts[i].op {
+            Op::Add(l, r) if blk.insts[i].pred.is_none() && blk.insts[i].results.len() == 1 => {
+                (*l, *r)
+            }
+            // k42's adds are the alu_b form `AddH` (emits `addxy`). Fuse only
+            // the pure register form (both operands `Val`): the `hreg` field
+            // is the 32-bit-operand carrier and must not be in play.
+            Op::AddH { a: Operand::Val(_), b: Operand::Val(_), .. }
+                if blk.insts[i].pred.is_none() && blk.insts[i].results.len() == 1 =>
+            {
+                match &blk.insts[i].op {
+                    Op::AddH { a, b, .. } => (*a, *b),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        n_add += 1;
+        for (t_op, y_op) in [(l, r), (r, l)] {
+            let Operand::Val(tv) = t_op else { continue };
+            // Y must be a register operand (ymacd Y is a field read; imm
+            // binding stays with the existing lowering paths).
+            if !matches!(y_op, Operand::Val(_)) {
+                continue;
+            }
+            n_t_val += 1;
+            // The product must be single-use, unconditionally produced.
+            if uses.get(&tv.0).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            let Some(&m) = producer.get(&tv.0) else { continue };
+            n_prod_found += 1;
+            if m >= i {
+                continue;
+            }
+            let (x_op, d_op) = match &blk.insts[m].op {
+                Op::Mul(x, d)
+                    if blk.insts[m].pred.is_none() && blk.insts[m].results.len() == 1 =>
+                {
+                    n_mul_ok += 1;
+                    (*x, *d)
+                }
+                _ => continue,
+            };
+            // `ymacd rD, X, Y = Y + D*X`: the accumulator is the MULTIPLIED
+            // operand D, so exactly one mul operand must be a register read
+            // we designate D; the other is X.
+            for (x_f, d_f) in [(x_op, d_op), (d_op, x_op)] {
+                let Operand::Val(dv) = d_f else { continue };
+                // D_pre must be a pre-existing value (not the product).
+                if dv == tv {
+                    continue;
+                }
+                let _ = dv;
+                blk.insts[i].op = Op::Ymacd { x: x_f, y: y_op, d: d_f };
+                drop.push(m);
+                break;
+            }
+            if drop.last().is_some_and(|&j| j == m) {
+                break;
+            }
+        }
+    }
+    if dbg {
+        eprintln!(
+            "fuse_ymacd blk {}: adds={} t_is_val={} prod_found={} mul_ok={} fused={}",
+            blk.id.0, n_add, n_t_val, n_prod_found, n_mul_ok, drop.len()
+        );
+    }
+    if drop.is_empty() {
+        return;
+    }
+    drop.sort_unstable();
+    drop.dedup();
+    // Safety: every dropped producer's single use was rewritten above.
+    blk.insts = std::mem::take(&mut blk.insts)
+        .into_iter()
+        .enumerate()
+        .filter(|(j, _)| !drop.contains(j))
+        .map(|(_, inst)| inst)
+        .collect();
+}
+
 /// Phase-4 lever (2026-12-24): reuse ONE load of the top-`cap` most-reloaded
 /// fixed addresses per block. Each later load of that address becomes
 /// `mov rD, master` - M-port traffic drops, register pressure rises by ONE
