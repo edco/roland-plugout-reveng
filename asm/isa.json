@@ -4599,11 +4599,17 @@
             "D",
             "Y"
           ],
-          "result": "rD <- (rD + h(Y-8)) mod 512",
+          "result": "rD <- (rD + h(Y-8)) mod 512 (spec 6.3/6.4 delay-engine domain). DSP5 2026-12-24 (tools/probe_emission_parity.py): NO observable write on this rig — probes advanced h via primed bank5 windows (stb5h4/stb5h7 + ldb5hN): Y=0..7 (outside the h domain: h(-8..-1)) AND the f6c domain (word patched 0xff60 -> 0xff6c, h4 = raw 2) left the h-window unmoved, like the f7 marker's measured no-effect. Consistent with law 23: the delay-engine DMA window streamer is never energized by the mc1r1 bring-up, so the documented semantics are NOT REFUTED, only unobservable on the rig. Emission is rig-inert (stock seg42 executes 133 f6 words; every probe observed no effect).",
           "evidence": [
             {
               "kind": "documented",
               "tag": "measured"
+            },
+            {
+              "kind": "measured",
+              "tag": "measured",
+              "tool": "mc-1r1/tools/probe_emission_parity.py",
+              "note": "rig-inert: bank5 primed-cell window probes (h4/h7) show no advance for any Y field 0..15"
             }
           ]
         },
