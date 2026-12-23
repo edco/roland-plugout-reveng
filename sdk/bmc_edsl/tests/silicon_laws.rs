@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use bmc_edsl::bridge::{BridgeAction, BridgeSpec};
+use bmc_edsl::bridge::{BridgeAction, BridgeSpec, LoweringPolicy, OpKind, TermShape};
 use bmc_edsl::bridge_validate::{IsaDoc, ValidatedIsa, validate_bridge};
 use bmc_edsl::interp::{FlagLatch, HardwareHooks, Interpreter, MachineState};
 use bmc_edsl::ir::{
@@ -834,4 +834,133 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
             && (d.dst_inst == idx1 || d.dst_inst == idx2)),
         "default config must keep earlier direct-access -> indexed-store edges"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Law 24 (DSP5 `tools/probe_mac_y_law.py`, 2026-12-23; stock attribution
+// corrected 2026-12-23 by the emission-parity census, `mc-1r1/docs/
+// ISA-PROMOTION-TICKETS.md`): the REGISTER-form dual-field Macs are
+// product-LESS 3-term adders — `mac_p1p2c0 rD, rX, W, Z` computes
+// `rD <- X + W + Z` and `mac_p1p2wp2c0` computes `-X + W + Z` (probe
+// sentinels X=2, Y=4, W=8, Z=16 -> 26 and 22; the Y factor NEVER enters the
+// sum, the product gate is closed). Stock's 128+68 seg-42 sites are exactly
+// this register-form adder usage (products ride legal `mul` sites), and the
+// certified build emits the family at pick parity (mac_p1p2c0 128 = 128).
+// The immediate-Y variants (`mac_p1p2c0y`/`mac_p1p2wp2c0y`) DO compute the
+// product (`X*Y + W + Z` = 25; `-X*Y + W + Z` = 23) and stay `lift_only`
+// under ticket T3. A producer binding a PRODUCT into the register-form
+// word silently drops it (the fuse3 cert FAIL, digest `3a0a169790681e41…`).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law24_mac_p1p2c0_register_form_is_productless_adder() {
+    // Sim-level: the ops the bridge maps the register-form words to are the
+    // 3-term adders; with the probe sentinels the products (X*Y = 8) must
+    // never appear.
+    let mut pk = ProbeKernel::new("law24_mac_p1p2c0_adders");
+    let x = pk.ld(0x0300); // 2.0
+    let wv = pk.ld(0x0301); // 8.0
+    let zv = pk.ld(0x0302); // 16.0
+    let c0 = pk.push(Op::Mac {
+        p1: Some(MacTerm::Single(Operand::Val(x))),
+        neg_p1: false,
+        w: Some(Operand::Val(wv)),
+        p2: Some(MacTerm::Single(Operand::Val(zv))),
+        half: false,
+        w_mul_c: false,
+    });
+    let wp2 = pk.push(Op::Mac {
+        p1: Some(MacTerm::Single(Operand::Val(x))),
+        neg_p1: true,
+        w: Some(Operand::Val(wv)),
+        p2: Some(MacTerm::Single(Operand::Val(zv))),
+        half: false,
+        w_mul_c: false,
+    });
+    let add3 = pk.push(Op::Add3(Operand::Val(x), Operand::Val(wv), Operand::Val(zv)));
+    pk.st(0x0010, c0[0]);
+    pk.st(0x0011, wp2[0]);
+    pk.st(0x0012, add3[0]);
+    let k = pk.finish();
+
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    for (off, v) in [(0x0300, 2.0), (0x0301, 8.0), (0x0302, 16.0)] {
+        state.write_mem(
+            MemAddr {
+                bank: MemBank::Bank1,
+                offset: off,
+            },
+            w(v),
+        );
+    }
+    interp.step(&k, &mut state).expect("law-24 adder kernel must run");
+
+    assert_eq!(
+        bank1(&state, 0x0010),
+        w(26.0),
+        "mac_p1p2c0 register form: rD = X + W + Z = 26 (probe law)"
+    );
+    assert_eq!(
+        bank1(&state, 0x0011),
+        w(22.0),
+        "mac_p1p2wp2c0 register form: rD = -X + W + Z = 22 (probe law)"
+    );
+    assert_eq!(
+        bank1(&state, 0x0012),
+        w(26.0),
+        "the add3 op the mac_p1p2c0 rule maps to is the plain 3-term sum"
+    );
+
+    // Bridge wiring: the register-form rules carry NO Y input (product gate
+    // closed, single p1 shape); the imm-Y rules bind the product and stay
+    // lift_only (law-24 interlock, ticket T3).
+    let (_, _, bridge, _) = load_isa_and_bridge();
+    let rule = |m: &str| {
+        bridge
+            .rules
+            .iter()
+            .find(|r| r.mnemonic == m)
+            .unwrap_or_else(|| panic!("bridge rule {m} missing"))
+    };
+    let inputs = |m: &str| -> Vec<String> {
+        let BridgeAction::Map(m2) = &rule(m).action else {
+            panic!("{m} must be a map rule");
+        };
+        m2.inputs
+            .iter()
+            .map(|i| match i {
+                bmc_edsl::bridge::InputBind::Field { name } => name.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    let c0 = rule("mac_p1p2c0");
+    assert_eq!(c0.policy, LoweringPolicy::Both);
+    let BridgeAction::Map(c0m) = &c0.action else {
+        panic!("mac_p1p2c0 must be a map rule");
+    };
+    assert_eq!(c0m.op, OpKind::Add3, "register form maps to the adder op");
+    assert!(!inputs("mac_p1p2c0").contains(&"Y".into()));
+    let wp2 = rule("mac_p1p2wp2c0");
+    assert_eq!(wp2.policy, LoweringPolicy::Both);
+    let BridgeAction::Map(wp2m) = &wp2.action else {
+        panic!("mac_p1p2wp2c0 must be a map rule");
+    };
+    assert_eq!(wp2m.attrs.p1_shape, Some(TermShape::Single));
+    assert!(wp2m.attrs.neg_p1);
+    assert!(!inputs("mac_p1p2wp2c0").contains(&"Y".into()));
+    for m in ["mac_p1p2c0y", "mac_p1p2wp2c0y"] {
+        let r = rule(m);
+        assert_eq!(
+            r.policy,
+            LoweringPolicy::LiftOnly,
+            "{m}: imm-Y product form stays lift_only under ticket T3"
+        );
+        let BridgeAction::Map(mm) = &r.action else {
+            panic!("{m} must be a map rule");
+        };
+        assert_eq!(mm.attrs.p1_shape, Some(TermShape::Product));
+        assert!(inputs(m).contains(&"Y".into()));
+    }
 }
