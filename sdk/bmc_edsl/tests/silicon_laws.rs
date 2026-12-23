@@ -296,8 +296,8 @@ fn law14_ymacd_single_destination_semantics() {
 fn law25_f6_shadow_bank_save_pop_peek() {
     let mut pk = ProbeKernel::new("law25_f6_shadow");
     let a = pk.ld(0x0300); // 0.5
-    let tok = pk.push(Op::ShadowSave { v: a })[0]; // SAVE (token = identity)
-    let pop = pk.push(Op::ShadowPop { tok })[0];
+    let tok = pk.push(Op::ShadowSave { v: a, base: None })[0]; // SAVE (token = identity)
+    let pop = pk.push(Op::ShadowPop { tok, base: None })[0];
     let peek = pk.push(Op::ShadowPeek { tok })[0];
     pk.st(0x0010, tok); // token passes the value through unchanged
     pk.st(0x0020, pop); // POP delivers the saved word
@@ -1341,5 +1341,59 @@ fn law30_stb1_70_bank1_h4_emission() {
     assert!(
         offered.contains(&"stb1_70"),
         "bank1[h4 + Y<16] store must offer the stb1_70 form: {offered:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Law 30 producer pin (T2, 2026-12-24): shadow slot = int(r7) + D. The
+// shadow-bank spill producer may only fire at EXT-call spill sites
+// (CallTarget::Abs: bypass-gated, r7 survives) and must pin a base value
+// `mov r7, #16` to register 7, read by every SAVE/POP pair member. Sim
+// executes SAVE/POP as identity; the producer must emit the f6 pair forms
+// (not the slot-form st/ld) at legal sites.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn law30_shadow_spill_producer_gate() {
+    let ext = SubRef::extern_at(0x5800);
+    let k = build_kernel("law30_shadow_producer", |kb| {
+        kb.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(0));
+        let a = kb.load_indexed(MemBank::Bank1, HReg::H4, 1); // register value
+        kb.call(&ext);
+        kb.store_indexed(MemBank::Bank1, HReg::H4, 0, a);
+    });
+
+    // Export shape: f6 SAVE/POP pair offered + r7 base pin present.
+    // (Sim semantics of SAVE/POP pairs are pinned by `law25*`/`law15*` tests
+    // and the e2e spill suite; an EXT call target is not executable in sim.)
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export law30 producer kernel");
+
+    let mut f6_offers = 0;
+    let mut base_pin: Option<u32> = None;
+    for blk in &exported.blocks {
+        for (v, r) in &blk.pinned_regs {
+            if *r == 7 {
+                base_pin = Some(*v);
+            }
+        }
+        for inst in &blk.insts {
+            for cand in &inst.candidates {
+                if cand.mnemonic == "f6" {
+                    f6_offers += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        f6_offers >= 2,
+        "ext-call spill site must offer the shadow f6 SAVE+POP pair: {f6_offers} offers"
+    );
+    assert!(
+        base_pin.is_some(),
+        "producer must pin the `mov r7, #16` shadow base value to r7 (law 30)"
     );
 }

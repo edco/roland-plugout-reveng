@@ -304,13 +304,18 @@ pub fn export_kernel_bundle(
 
     // 0. Caller-save spill any SSA value live across a subroutine call BEFORE liveness
     //    propagation so downstream blocks seamlessly reference the reloaded `ValueId`.
+    //    Shadow-pair producers return r7 base-register pins (law 30 legality).
+    let mut pins_all = pinned_by_block.clone();
     if cfg.allow_spill {
-        spill_live_across_calls_kernel(
+        let spill_pins = spill_live_across_calls_kernel(
             &mut work,
             &mut scratch_alloc,
             &mut next_val,
             &mut next_inst,
         )?;
+        for (bid, m) in spill_pins {
+            pins_all.entry(bid).or_default().extend(m);
+        }
         work.num_values = next_val;
     }
 
@@ -325,7 +330,7 @@ pub fn export_kernel_bundle(
         let bid = work.blocks[bi].id;
         let mut live_in = live_in_map.get(&bid).cloned().unwrap_or_default();
         let live_out = live_out_map.get(&bid).cloned().unwrap_or_default();
-        let mut pinned = pinned_by_block.get(&bid).cloned().unwrap_or_default();
+        let mut pinned = pins_all.get(&bid).cloned().unwrap_or_default();
 
         // Register-ABI subroutine entry: seed entry block `params` as `live_in` pinned to `abi.inputs`.
         if bid == work.entry {
@@ -1515,10 +1520,10 @@ fn enumerate_candidates(
         // SAVE binds the pre-bundle register via dest_read(D) (1 word, unit B);
         // POP/PEEK have no encoded inputs — the SSA `tok` edge is the scheduler
         // ordering, not an encoding field.
-        Op::ShadowSave { v } => match_op_rules(
+        Op::ShadowSave { v, .. } => match_op_rules(
             block, inst, OpKind::ShadowSave, &[Operand::Val(*v)], &inst.results, poked_imms, rules, cfg, false
         ),
-        Op::ShadowPop { tok } => match_op_rules(
+        Op::ShadowPop { tok, .. } => match_op_rules(
             block, inst, OpKind::ShadowPop, &[Operand::Val(*tok)], &inst.results, poked_imms, rules, cfg, false
         ),
         Op::ShadowPeek { tok } => match_op_rules(
@@ -3160,7 +3165,14 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
         | Op::MarkerNoop { .. }
         | Op::TailCall { .. }
         | Op::Nop => false,
-        Op::ShadowSave { v } | Op::ShadowPop { tok: v } | Op::ShadowPeek { tok: v } => rw_val(v, f, t),
+        Op::ShadowSave { v, base } | Op::ShadowPop { tok: v, base } => {
+            let mut hit = rw_val(v, f, t);
+            if let Some(b) = base {
+                hit |= rw_val(b, f, t);
+            }
+            hit
+        }
+        Op::ShadowPeek { tok: v } => rw_val(v, f, t),
     }
 }
 
@@ -3466,18 +3478,24 @@ fn spill_live_across_calls_kernel(
     scratch_alloc: &mut ScratchAllocator,
     next_val: &mut u32,
     next_inst: &mut u32,
-) -> Result<(), ExportError> {
+) -> Result<BTreeMap<BlockId, BTreeMap<u32, u8>>, ExportError> {
+    let mut pins_by_block: BTreeMap<BlockId, BTreeMap<u32, u8>> = BTreeMap::new();
     for bi in 0..kernel.blocks.len() {
         let (_li, lo_map) = compute_block_liveness(kernel);
         let bid = kernel.blocks[bi].id;
         let live_out = lo_map.get(&bid).cloned().unwrap_or_default();
+        let mut pins = BTreeMap::new();
         let rewrites = spill_live_across_calls(
             &mut kernel.blocks[bi],
             &live_out,
             scratch_alloc,
             next_val,
             next_inst,
+            &mut pins,
         )?;
+        if !pins.is_empty() {
+            pins_by_block.insert(bid, pins);
+        }
         if !rewrites.is_empty() {
             for bj in (bi + 1)..kernel.blocks.len() {
                 for &(old_v, new_v) in &rewrites {
@@ -3503,7 +3521,7 @@ fn spill_live_across_calls_kernel(
             }
         }
     }
-    Ok(())
+    Ok(pins_by_block)
 }
 
 /// Caller-save spill any SSA value live across a subroutine call (`Op::Call` / `Op::CallIfElse`).
@@ -3515,6 +3533,7 @@ fn spill_live_across_calls(
     scratch_alloc: &mut ScratchAllocator,
     next_val: &mut u32,
     next_inst: &mut u32,
+    pins: &mut BTreeMap<u32, u8>,
 ) -> Result<Vec<(u32, u32)>, ExportError> {
     let mut all_rewrites: Vec<(u32, u32)> = Vec::new();
     let mut i = 0usize;
@@ -3561,17 +3580,51 @@ fn spill_live_across_calls(
         let mut post_loads = Vec::with_capacity(to_spill.len());
         let mut rewrites: Vec<(u32, u32)> = Vec::with_capacity(to_spill.len());
 
+        // T2 producer (shadow-bank spill) legality per law 30 (2026-12-24):
+        // shadow slot = int(r7) + D. Legal iff
+        //  (a) the callee is an EXT body (`CallTarget::Abs`: resident stock
+        //      exts, bypass-gated, NOT executed on the k42 program -> the
+        //      ambient r7 survives the call), and
+        //  (b) the base is pinned: a `mov r7, #16` producer is emitted and
+        //      its value is a READ operand of every pair member (`base:
+        //      Some`), pinned to r7 via `pins` -> r7 is reserved+pinned
+        //      across the whole pair window; and
+        //  (c) all pair values are SIMULTANEOUSLY live across the call
+        //      (that is what `to_spill` means), so distinct pair members
+        //      occupy distinct physical registers D -> distinct slots.
+        // Callee bodies with r7 writes are exactly the excluded case (a).
+        let use_shadow_spill = true;
+        let shadow_ok = use_shadow_spill
+            && matches!(
+                &blk.insts[i].op,
+                Op::Call { target: CallTarget::Abs(_), .. }
+                    | Op::CallIfElse { on_true: CallTarget::Abs(_), on_false: CallTarget::Abs(_), .. }
+            );
+        let shadow_base: Option<ValueId> = if shadow_ok {
+            let bv = ValueId(*next_val);
+            *next_val += 1;
+            let bid = InstId(*next_inst);
+            *next_inst += 1;
+            pre_stores.push(Inst {
+                id: bid,
+                results: vec![bv],
+                pred: None,
+                op: Op::Mov(Operand::Imm(DspWord::from_f64_nearest(16.0), ImmWidth::Imm16)),
+                origin: None,
+            });
+            pins.insert(bv.0, 7);
+            Some(bv)
+        } else {
+            None
+        };
+
         for v in to_spill {
             // NOTE (T2, 2026-12-24): the hardware shadow-bank spill (SAVE+POP,
-            // 1+1 B-unit words, no memory-slot words) is implemented behind
-            // this switch; ON on the cert-PASS base (v5 digest 38324a3e,
-            // ISA-PROMOTION-TICKETS). Legality notes for the shadow spill:
-            // the shadow slot of register d is clobbered ONLY by an f6 SAVE
-            // word on d; no k42 subroutine body emits f6 words (ext
-            // 0x5000/0x6000 bodies are bypass-gated FALSE), so callee bodies
-            // cannot disturb a pending shadow slot.
-            let use_shadow_spill = true;
-            if use_shadow_spill {
+            // 1+1 B-unit words, no memory-slot words) ships ON (cert-PASS base
+            // v5 digest 38324a3e, ISA-PROMOTION-TICKETS); legality is the
+            // law-30 `shadow_ok` gate above (ext-only + pinned r7 base).
+            if shadow_ok {
+                let base = shadow_base;
                 let save_val = ValueId(*next_val);
                 *next_val += 1;
                 let save_id = InstId(*next_inst);
@@ -3580,7 +3633,7 @@ fn spill_live_across_calls(
                     id: save_id,
                     results: vec![save_val],
                     pred: None,
-                    op: Op::ShadowSave { v: ValueId(v) },
+                    op: Op::ShadowSave { v: ValueId(v), base },
                     origin: None,
                 });
 
@@ -3592,7 +3645,7 @@ fn spill_live_across_calls(
                     id: ld_id,
                     results: vec![reload_val],
                     pred: None,
-                    op: Op::ShadowPop { tok: save_val },
+                    op: Op::ShadowPop { tok: save_val, base },
                     origin: None,
                 });
                 rewrites.push((v, reload_val.0));

@@ -839,7 +839,7 @@ impl<'a> Lifter<'a> {
             OpKind::Mad => Op::Mad { mul_a: ops[0], mul_b: ops[1], addend: ops[2], sub_prod: a.sub_prod },
             // Shadow forms are lifted by the bundle-scope shadow model above
             // (pre-bundle snapshot registers); single-op lifting is unreachable.
-            OpKind::ShadowSave => Op::ShadowSave { v: self.expect_val(blk, ops[0]) },
+            OpKind::ShadowSave => Op::ShadowSave { v: self.expect_val(blk, ops[0]), base: None },
             // Y=3..7 marker: single-op lift reads the literal Y selector.
             OpKind::ShadowNoop => {
                 let y = match unit.fields.get("Y") {

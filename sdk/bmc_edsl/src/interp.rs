@@ -624,8 +624,8 @@ impl<H: HardwareHooks> Interpreter<H> {
             // value. The token dependency (ShadowPop/Peek consume SAVE's result)
             // orders the hardware pop after the hardware save, so the identity
             // model is faithful: POP/PEEK evaluate to the exact saved word.
-            Op::ShadowSave { v } => set1!(vals[v.0 as usize]),
-            Op::ShadowPop { tok } => set1!(vals[tok.0 as usize]),
+            Op::ShadowSave { v, .. } => set1!(vals[v.0 as usize]),
+            Op::ShadowPop { tok, .. } => set1!(vals[tok.0 as usize]),
             Op::ShadowPeek { tok } => set1!(vals[tok.0 as usize]),
             // Y=3..7 marker: no architectural effect; result is the 0 placeholder.
             Op::ShadowNoop { .. } => set1!(pack_q64(0)),

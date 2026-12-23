@@ -422,9 +422,12 @@ pub enum Op {
     AddHMod512 { d: ValueId, hreg: HReg },
     /// `f6 rD, r0` shadow-bank SAVE: `shadow[d] <- pre-bundle r[d]`; `r[d]` unchanged.
     /// Result is a token (identity copy of `v`) ordering later `ShadowPop`/`ShadowPeek`.
-    ShadowSave { v: ValueId },
+    /// `base` (law 30, 2026-12-24): the shadow slot is `int(r7) + D`, so a producer
+    /// pair must carry the pinned base-register value (allocated to r7) as a read
+    /// dependency: keeps r7 live+pinned across the pair window.
+    ShadowSave { v: ValueId, base: Option<ValueId> },
     /// `f6 rD, r1` shadow-bank POP: `r[d] <- shadow[d]`, `shadow[d] <- 0`. Result = saved value.
-    ShadowPop { tok: ValueId },
+    ShadowPop { tok: ValueId, base: Option<ValueId> },
     /// `f6 rD, r2` shadow-bank PEEK: `r[d] <- shadow[d]` (shadow kept). Result = saved value.
     ShadowPeek { tok: ValueId },
     /// `f6 rD, rY` Y=3..7: measured NO-OP marker form (vol2 §6; corpus users
@@ -676,11 +679,16 @@ impl Op {
             | Self::Floor(x)
             | Self::Ceil(x)
             | Self::AddHMod512 { d: x, .. }
-            | Self::ShadowSave { v: x, .. }
-            | Self::ShadowPop { tok: x, .. }
             | Self::ShadowPeek { tok: x, .. }
             | Self::LoadRegIndirect { addr: x, .. }
             | Self::TapRequest { addr: x, .. } => val(*x),
+            Self::ShadowSave { v: x, base } | Self::ShadowPop { tok: x, base } => {
+                val(*x);
+                // Law 30: the pinned r7 base value is a read of the pair window.
+                if let Some(b) = base {
+                    val(*b);
+                }
+            }
             Self::Ldexp { x, exp } => {
                 val(*x);
                 val(*exp);

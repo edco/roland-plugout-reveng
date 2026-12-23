@@ -1577,8 +1577,8 @@ impl Lowerer {
             StmtOp::StoreRegIndirect(bk, a, v) => { let (bk, a, v) = (*bk, *a, *v); Op::StoreRegIndirect { bank: bk, addr: self.lower_val(a), val: Operand::Val(self.lower_val(v)) } }
             StmtOp::ReadF5(y) => Op::ReadF5 { y: *y },
             StmtOp::AddHMod512(x, h) => { let (x, h) = (*x, *h); Op::AddHMod512 { d: self.lower_val(x), hreg: h } }
-            StmtOp::ShadowSave(x) => { let x = *x; Op::ShadowSave { v: self.lower_val(x) } }
-            StmtOp::ShadowPop(x) => { let x = *x; Op::ShadowPop { tok: self.lower_val(x) } }
+            StmtOp::ShadowSave(x) => { let x = *x; Op::ShadowSave { v: self.lower_val(x), base: None } }
+            StmtOp::ShadowPop(x) => { let x = *x; Op::ShadowPop { tok: self.lower_val(x), base: None } }
             StmtOp::ShadowPeek(x) => { let x = *x; Op::ShadowPeek { tok: self.lower_val(x) } }
             StmtOp::ShadowNoop(y) => Op::ShadowNoop { y: *y },
             StmtOp::MarkerNoop(y) => Op::MarkerNoop { y: *y },
