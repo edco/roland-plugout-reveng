@@ -193,7 +193,14 @@ pub struct ExportConfig {
     /// `Mul(D,X)` -> `Add(t,Y)` (single-use product) into ONE `ymacd` word
     /// (`rD <- Y + D*X`, law 14). Stock spells the resonator self-multiply-
     /// accumulate as `ymacd` x324 (1 A-unit word); our IR spells it mul+add
-    /// (2 words, A+B units). Default ON.
+    /// (2 words, A+B units).
+    /// MEASURED 2026-12-24 (guard seed 101, same knobs): fusion ON fuses 138
+    /// k42 sites and removes 138 body words, but the stream regrows +99 hw
+    /// words (sec0 1,719 vs certified 1,694, est 1,745 vs 1,720): at
+    /// accumulator-recurrence sites the removed product `t` was the
+    /// pipelining break-point; remat/spill growth (+237) swamps the fusion
+    /// win. Default OFF; promotion rides on pairing it with pressure shaping
+    /// (remat of the recurrence operands), NOT on scheduler-knob luck.
     pub fuse_ymacd: bool,
     /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
     /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
@@ -255,7 +262,7 @@ impl Default for ExportConfig {
             allow_mad_on_mac: true,
             preserve_imm_widths: false,
             allow_spill: true,
-            fuse_ymacd: true,
+            fuse_ymacd: false,
             fixed_load_dedup_cap: 0,
             max_live_regs: 8,
             scratch_pool: Vec::new(),

@@ -1421,8 +1421,12 @@ fn fuse_ymacd_producer_offers_ymacd() {
     let k = pk.finish();
 
     let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    // The lever is measured census-negative at k42 ship shape (recurrence-
+    // chain pipelining), so the DEFAULT is OFF; the pin exercises the
+    // mechanism with the flag ON.
+    let cfg = ExportConfig { fuse_ymacd: true, ..ExportConfig::default() };
     let exported = export_kernel_bundle(
-        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+        &k, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
     )
     .expect("export fuse_ymacd kernel");
 
