@@ -1215,6 +1215,21 @@ fn law27_field_form_site_domain() {
         }
     }
     assert!(saw_field && saw_data, "both store sites must be present in the export");
+
+    // Law 28 companion pin (2026-12-24, probes T1d/T1e): ff forms are
+    // promoted (emission parity) and the scheduler caps them at 1 per
+    // cycle (cpsat_sched.py stream law: second ff in a bundle lands at
+    // addr|1). The shipped-k42 artifact scan (cert v4 digest 89c76c4c)
+    // is the picks-side evidence: 8 ff bundles, every one <=1 ff.
+    let (_isa_path2, _isa2, bridge2, _v2) = load_isa_and_bridge();
+    for mn in ["ldf", "stf"] {
+        let r = bridge2.rules.iter().find(|r| r.mnemonic == mn).expect(mn);
+        assert_eq!(
+            r.policy,
+            bmc_edsl::bridge::LoweringPolicy::Both,
+            "{mn} must stay promoted (emission parity, T1)"
+        );
+    }
 }
 
 
