@@ -3488,44 +3488,35 @@ fn fuse_ymacd(blk: &mut Block) {
         }
     }
 
-    // Round-2 shape (2026-12-24): fuse ONLY non-recurrence sites. In the
-    // fully-unrolled IR a resonance-accumulator "recurrence" is structurally
-    // a chain: an Add result consumed by a later multiplier (the state feeds
-    // the next product). Measured: fusing chain members removes the product
-    // `t` register break-point and the remat/spill regrowth (+237 words)
-    // swamps the per-site win. Non-chain sites (product + addend into a
-    // value that never re-enters a multiplier: gain stages, envelope
-    // outputs, one-shot coefficient math) keep the break-point irrelevant.
-    let mut feeds_mul: BTreeSet<u32> = BTreeSet::new();
-    for inst in &blk.insts {
-        match &inst.op {
-            // Plain products: every operand feeds a product term.
-            Op::Mul(..) | Op::Newton { .. } | Op::Newton1 { .. } => {
-                feeds_mul.extend(inst_reads(inst));
-            }
-            // Accumulate-multiply `mad rD = addend + a*b`: the CHAIN members
-            // are the multiplied operands a, b; the addend is the fresh
-            // input term, not chain continuation.
-            Op::Mad { mul_a, mul_b, .. } => {
-                if let Operand::Val(v) = mul_a {
-                    feeds_mul.insert(v.0);
-                }
-                if let Operand::Val(v) = mul_b {
-                    feeds_mul.insert(v.0);
-                }
-            }
-            Op::Ymacd { x, d, .. } => {
-                if let Operand::Val(v) = x {
-                    feeds_mul.insert(v.0);
-                }
-                if let Operand::Val(v) = d {
-                    feeds_mul.insert(v.0);
-                }
-            }
-            _ => {}
+    // Round-4 gate (2026-12-24): co-liveness. MEASURED mechanism of the
+    // fusion regression (+18/25 on fresh relink): the fused op demands D, X,
+    // Y live at ONE issue point, while the spelled mul->add lets the product
+    // `t` and the early operands dissipate - Stage-A remat + spill growth
+    // (+237 words) swamped the word win. The round-2 SSA "chain" classifier
+    // was measured INERT (all 138 sites structurally non-chained), so it is
+    // replaced by the criterion that tracks the measured mechanism: fuse
+    // ONLY where the mul operands are ALREADY live at the add's issue point
+    // (each has a consumer at instruction index >= the add), i.e. fusion
+    // EXTENDS NO LIVE RANGE. Immediates bind at issue (no register liveness)
+    // and pass.
+    let mut consumers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (j, inst) in blk.insts.iter().enumerate() {
+        for v in inst_reads(inst) {
+            consumers.entry(v).or_default().push(j);
         }
     }
-    let is_chain = |v: ValueId| feeds_mul.contains(&v.0);
+    let colive_at = |op: &Operand, i: usize| -> bool {
+        match op {
+            // Immediates and runtime-poked immediates bind in the word
+            // (no register live range); NegVal reads the same register as
+            // its value.
+            Operand::Imm(..) | Operand::Poked(_) => true,
+            Operand::Val(v) | Operand::NegVal(v) => consumers
+                .get(&v.0)
+                .map(|js| js.iter().any(|&j| j >= i))
+                .unwrap_or(false),
+        }
+    };
 
     let mut drop: Vec<usize> = Vec::new();
     let dbg = std::env::var("FUSE_YMACD_DEBUG").is_ok();
@@ -3533,6 +3524,7 @@ fn fuse_ymacd(blk: &mut Block) {
     let mut n_t_val = 0usize;
     let mut n_prod_found = 0usize;
     let mut n_mul_ok = 0usize;
+    let mut n_colive = 0usize;
     for i in 0..blk.insts.len() {
         let (l, r) = match &blk.insts[i].op {
             Op::Add(l, r) if blk.insts[i].pred.is_none() && blk.insts[i].results.len() == 1 => {
@@ -3551,12 +3543,6 @@ fn fuse_ymacd(blk: &mut Block) {
             }
             _ => continue,
         };
-        // Non-recurrence filter: the add result must not re-enter a
-        // multiplier (chain member).
-        let n_res = blk.insts[i].results[0];
-        if is_chain(n_res) {
-            continue;
-        }
         n_add += 1;
         for (t_op, y_op) in [(l, r), (r, l)] {
             let Operand::Val(tv) = t_op else { continue };
@@ -3593,6 +3579,13 @@ fn fuse_ymacd(blk: &mut Block) {
                 if dv == tv {
                     continue;
                 }
+                // Round-4 co-liveness gate: fusion must extend NO live
+                // range - both multiplied operands must already be read at
+                // an instruction >= the add site (or be immediates).
+                if !(colive_at(&x_f, i) && colive_at(&d_f, i)) {
+                    continue;
+                }
+                n_colive += 1;
                 let _ = dv;
                 blk.insts[i].op = Op::Ymacd { x: x_f, y: y_op, d: d_f };
                 drop.push(m);
@@ -3605,8 +3598,8 @@ fn fuse_ymacd(blk: &mut Block) {
     }
     if dbg {
         eprintln!(
-            "fuse_ymacd blk {}: adds={} t_is_val={} prod_found={} mul_ok={} fused={}",
-            blk.id.0, n_add, n_t_val, n_prod_found, n_mul_ok, drop.len()
+            "fuse_ymacd blk {}: adds={} t_is_val={} prod_found={} mul_ok={} colive={} fused={}",
+            blk.id.0, n_add, n_t_val, n_prod_found, n_mul_ok, n_colive, drop.len()
         );
     }
     if drop.is_empty() {

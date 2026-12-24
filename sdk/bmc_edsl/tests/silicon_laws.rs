@@ -1418,6 +1418,12 @@ fn fuse_ymacd_producer_offers_ymacd() {
     let t = pk.push(Op::Mul(Operand::Val(d), Operand::Val(x)))[0];
     let n = pk.push(Op::Add(Operand::Val(t), Operand::Val(y)))[0];
     pk.st(0x0010, n);
+    // Round-4 co-liveness gate: fusion requires the multiplied operands to
+    // be live at the add's issue point (a consumer at instruction index >=
+    // the add). These stores make d and x co-live; the negative pin below
+    // omits them and must fuse nothing.
+    pk.st(0x0011, d);
+    pk.st(0x0012, x);
     let k = pk.finish();
 
     let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
@@ -1449,4 +1455,41 @@ fn fuse_ymacd_producer_offers_ymacd() {
         "Mul(D,X) + single-use Add(t,Y) must fuse to ONE ymacd offer"
     );
     assert_eq!(mul_offers, 0, "the standalone mul must be consumed by the fusion");
+}
+
+#[test]
+fn fuse_ymacd_gate_requires_colive() {
+    // Same site as the positive pin WITHOUT later consumers of d and x:
+    // fusion would extend their live ranges (the measured regression
+    // mechanism), so the co-liveness gate must refuse it (no ymacd offer).
+    let mut pk = ProbeKernel::new("fuse_ymacd_gate");
+    let d = pk.ld(0x0300);
+    let x = pk.ld(0x0301);
+    let y = pk.ld(0x0302);
+    let t = pk.push(Op::Mul(Operand::Val(d), Operand::Val(x)))[0];
+    let n = pk.push(Op::Add(Operand::Val(t), Operand::Val(y)))[0];
+    pk.st(0x0010, n);
+    let k = pk.finish();
+
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let cfg = ExportConfig { fuse_ymacd: true, ..ExportConfig::default() };
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
+    )
+    .expect("export fuse_ymacd gate kernel");
+
+    let mut ymacd_offers = 0;
+    for blk in &exported.blocks {
+        for inst in &blk.insts {
+            for cand in &inst.candidates {
+                if cand.mnemonic == "ymacd" {
+                    ymacd_offers += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        ymacd_offers, 0,
+        "single-use mul operands (no co-liveness) must NOT be fused"
+    );
 }
