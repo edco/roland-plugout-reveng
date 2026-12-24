@@ -1258,6 +1258,24 @@ def schedule_block_cpsat(
     intervals_by_reg: list[list[cp_model.IntervalVar]] = [[] for _ in range(NUM_REGS)]
     forbidden_set = set(prob.forbidden_regs)
 
+    # f6 shadow-token window law (measured 2026-12-24, probe_f6_shadow_window):
+    # a SAVE..POP token is NOT a value in the register file - it IS the slot
+    # number (int(r7) + register D, law 25). Silicon: SAVE r1 frees r1 for
+    # reuse, other ops clobber it mid-window, POP r1 restores the saved word.
+    # So the token's interval must NOT occupy a register (that reservation
+    # was making the shadow spill strictly costlier than RAM spill at real
+    # pressure points, for reasons the silicon disproves). The slot-identity
+    # binding stays: rmw_pairs give reg(token) == reg(v@SAVE) == reg(POP dest).
+    f6_outs: set[int] = set()
+    f6_ins: set[int] = set()
+    for inst in prob.insts:
+        for cand in inst.candidates:
+            if cand.mnemonic == "f6":
+                for in_v, out_v in cand.rmw_pairs:
+                    f6_ins.add(in_v)
+                    f6_outs.add(out_v)
+    shadow_tokens = (f6_outs & f6_ins) - live_in_set - live_out_set
+
     for v in active_vals:
         rv = model.NewIntVar(0, NUM_REGS - 1, f"r_{v}")
         ir = [model.NewBoolVar(f"ir_{v}_{r}") for r in range(NUM_REGS)]
@@ -1278,6 +1296,11 @@ def schedule_block_cpsat(
                 for r in range(NUM_REGS):
                     if r not in allow_set:
                         model.Add(ir[r] == 0)
+
+        if v in shadow_tokens:
+            # Window law: no register occupancy (slot identity kept via rmw
+            # equality above); the physical register is free mid-window.
+            continue
 
         if v in live_in_set:
             start_v = model.NewConstant(-1)
