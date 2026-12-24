@@ -351,6 +351,143 @@ fn law25_f6_shadow_bank_save_pop_peek() {
 }
 
 // ---------------------------------------------------------------------------
+// RMW-input legality (k42 Test B root cause, 2026-12-24): a bridge
+// `dest_read` binding (ymacd/ymsubd: `rD <- Y + D*X`) writes the result BACK
+// into the D input register, destroying it. Two stereo-lane ops taking RMW
+// encodings on a SHARED input merge onto one register (the regalloc
+// union-find coalesces each RMW in/out pair), and the second lane's write
+// clobbers the first -> stereo lane collapse (silicon: 0x212d == 0x212e from
+// sample 1, cert v2 Test B 21-cell FAIL). Each lane must own its D register
+// (stock law: per-lane coefficient registers, seg42.s:2684/2686).
+// ---------------------------------------------------------------------------
+#[test]
+fn law_rmw_shared_input_stereo_lanes() {
+    let mut pk = ProbeKernel::new("law_rmw_shared");
+    let c = pk.ld(0x0300); // ONE coefficient load shared by the L/R lanes
+    let xl = pk.ld(0x0310);
+    let xr = pk.ld(0x0311);
+    let yl = pk.ld(0x0320);
+    let yr = pk.ld(0x0321);
+    let l = pk.push(Op::Mac {
+        p1: Some(MacTerm::Product(Operand::Val(xl), Operand::Val(c))),
+        neg_p1: false,
+        w: Some(Operand::Val(yl)),
+        p2: None,
+        half: false,
+        w_mul_c: false,
+    })[0];
+    let r = pk.push(Op::Mac {
+        p1: Some(MacTerm::Product(Operand::Val(xr), Operand::Val(c))),
+        neg_p1: false,
+        w: Some(Operand::Val(yr)),
+        p2: None,
+        half: false,
+        w_mul_c: false,
+    })[0];
+    pk.st(0x0010, l);
+    pk.st(0x0020, r);
+    let k = pk.finish();
+
+    // IR semantics: both lanes compute independently from the shared c.
+    let interp = Interpreter::new(McHooks);
+    let mut state = MachineState::new(0x0800, 0);
+    for (off, val) in [
+        (0x0300, 0.5f64),
+        (0x0310, 0.25),
+        (0x0311, -0.75),
+        (0x0320, 1.0),
+        (0x0321, 2.0),
+    ] {
+        state.write_mem(MemAddr { bank: MemBank::Bank1, offset: off }, w(val));
+    }
+    interp.step(&k, &mut state).expect("shared-RMW kernel runs");
+    assert_eq!(bank1(&state, 0x0010), w(1.125), "L lane = xl*c + yl");
+    assert_eq!(bank1(&state, 0x0020), w(1.625), "R lane = xr*c + yr");
+
+    // Emission: the scheduler must keep the lane D registers distinct.
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k,
+        &isa,
+        &bridge,
+        &validated,
+        &ExportConfig::default(),
+        &BTreeMap::new(),
+    )
+    .expect("export shared-RMW kernel");
+
+    // Exported-bundle audit (clone pass, pre-scheduler): no value may feed
+    // the RMW input of 2+ ops when any consumer is RMW-ONLY (every candidate
+    // carries the binding) - the scheduler's mutual-exclusion law alone is
+    // INFEASIBLE there, so the producer must have been cloned per lane.
+    {
+        use std::collections::{HashMap, HashSet};
+        for blk in &exported.blocks {
+            let raw = serde_json::to_value(blk).unwrap();
+            let mut users: HashMap<u32, Vec<usize>> = HashMap::new();
+            let mut rmw_only: Vec<HashSet<u32>> = Vec::new();
+            for (j, it) in raw["insts"].as_array().unwrap().iter().enumerate() {
+                let cands = it["candidates"].as_array().unwrap();
+                let mut any: HashSet<u32> = HashSet::new();
+                for c in cands {
+                    for p in c["rmw_pairs"].as_array().unwrap() {
+                        any.insert(p[0].as_u64().unwrap() as u32);
+                    }
+                }
+                let mut all = any.clone();
+                for c in cands {
+                    let cs: HashSet<u32> = c["rmw_pairs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p[0].as_u64().unwrap() as u32)
+                        .collect();
+                    all.retain(|v| cs.contains(v));
+                }
+                rmw_only.push(all);
+                for v in &any {
+                    users.entry(*v).or_default().push(j);
+                }
+            }
+            for (v, ul) in &users {
+                if ul.len() >= 2 && ul.iter().any(|j| rmw_only[*j].contains(v)) {
+                    panic!(
+                        "exported bundle: value {v} feeds the destroying RMW input of {} ops \
+                         with an RMW-only consumer and was not cloned: {ul:?}",
+                        ul.len()
+                    );
+                }
+            }
+        }
+    }
+
+    // Scheduler law (emitted asm): no bundle may contain two arithmetic RMW
+    // ops writing the SAME destination register (the collapse signature).
+    let emitted = run_py_pipeline("law_rmw_shared", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+    for (li, line) in asm_src.lines().enumerate() {
+        let mut dests: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for tok in line.split(" | ") {
+            let t = tok.trim();
+            for m in ["ymacd ", "ymsubd ", "mad "] {
+                if let Some(rest) = t.strip_prefix(m) {
+                    *dests
+                        .entry(rest.split(',').next().unwrap().trim().to_string())
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        for (d, n) in dests {
+            assert!(
+                n < 2,
+                "bundle {li}: {n} RMW ops write {d} (lane collapse):\n{asm_src}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Law 25b: `f6 rD, rY` Y=3..7 is a measured NO-OP marker form (vol2 §6),
 // stock-used across the corpus (Y=4 ×82, Y=5 ×251, Y=6 ×74, Y=7 ×93 words).
 // Emission-parity pin (Hard Rule 9): the builder offers it, and the scheduler
