@@ -4600,7 +4600,7 @@
             "D",
             "Y"
           ],
-          "result": "shadow-bank SAVE (measured 2026-12-21, live DSP5, vol2 §6; verified r0/r1/r4/r5): shadow[d] <- pre-bundle r[d]; r[d] unchanged, co-bundled arithmetic sees the pre-op value. D field = f-family 8+d register index. Stock seg42: 200 sites, all Y=0/1 SAVE/POP pairs around the mac/mul pairs on the 2143/2144/2149/214a/212a/212b/21c0../21f0.. position/state registers.",
+          "result": "shadow-bank SAVE (measured 2026-12-21, live DSP5, vol2 §6; verified r0/r1/r4/r5): shadow[d] <- pre-bundle r[d]; r[d] unchanged, co-bundled arithmetic sees the pre-op value. Window law (measured 2026-12-24, probe_f6_shadow_window): SAVE rD frees rD for reuse, POP rD (Y=1) restores it; one slot per register number, latest-SAVE-wins (no nesting); POP/PEEK on an empty slot writes nothing; co-bundled SAVE+SAVE and POP+POP legal (stock form), co-bundled Y=2 (PEEK) with POP = UNDEFINED (reads slot garbage) - never emit Y=2 co-bundled. D field = f-family 8+d register index. Stock seg42: 200 sites, all Y=0/1 SAVE/POP pairs around the mac/mul pairs on the 2143/2144/2149/214a/212a/212b/21c0../21f0.. position/state registers.",
           "evidence": [
             {
               "kind": "documented",
