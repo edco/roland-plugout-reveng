@@ -1630,3 +1630,93 @@ fn fuse_ymacd_gate_requires_colive() {
         "single-use mul operands (no co-liveness) must NOT be fused"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Shadow-spill producer law (T2, 2026-12-24): a Stage-B spill on register
+// pressure must be spelled as an f6 shadow-bank SAVE+POP pair (B-unit words,
+// register free in the window, no scratch slot) when the measured window law
+// (probe_f6_shadow_window) gates hold: one slot per register number
+// (int(r7)+D), POP (Y=1) after SAVE and before any re-SAVE of that register.
+// The producer's gate pair-disjoins windows at export; this pin checks the
+// emitted asm honors the per-register SAVE-before-POP ordering law.
+// ---------------------------------------------------------------------------
+#[test]
+fn law31_shadow_spill_producer() {
+    // 10 products (mul is neither sinkable nor rematerializable) live
+    // simultaneously -> peak 10 > max_live_regs (8): Stage B spills. All
+    // windows are disjoint by construction (def..final-use), so the
+    // producer must take the shadow path, not RAM spill.
+    let mut pk = ProbeKernel::new("law31_shadow_spill");
+    let vs: Vec<ValueId> = (0..10)
+        .map(|i| {
+            let x = pk.ld(0x0300 + 2 * i);
+            let y = pk.ld(0x0300 + 2 * i + 1);
+            pk.push(Op::Mul(Operand::Val(x), Operand::Val(y)))[0]
+        })
+        .collect();
+    for (i, v) in vs.iter().enumerate() {
+        pk.st(0x0400 + i as u16, *v);
+    }
+    let k = pk.finish();
+
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let cfg = ExportConfig {
+        shadow_spill: true,
+        ..ExportConfig::default()
+    };
+    let exported =
+        export_kernel_bundle(&k, &isa, &bridge, &validated, &cfg, &BTreeMap::new())
+            .expect("export pressure kernel");
+
+    // The spill report must record shadow events (not RAM scratch spills).
+    let shadow_ev = exported
+        .spill_reports
+        .iter()
+        .flat_map(|r| r.events.iter())
+        .filter(|e| matches!(e.kind, bmc_edsl::sched_export::SpillKind::ShadowSpilled))
+        .count();
+    assert!(shadow_ev >= 1, "pressure spill must take the shadow path");
+
+    let emitted = run_py_pipeline("law31_shadow_spill", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+
+    // Emitted asm law: per register, every POP (f6 rX, r1) must be preceded
+    // by an outstanding SAVE (f6 rX, r0) (slot = int(r7)+X; POP of an
+    // unwritten slot writes nothing = value lost).
+    let mut pending: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut saves = 0usize;
+    let mut pops = 0usize;
+    for (li, line) in asm_src.lines().enumerate() {
+        for tok in line.split(" | ") {
+            let t = tok.trim();
+            if let Some(rest) = t.strip_prefix("f6 ") {
+                let mut regs = rest.split(',').map(|s| s.trim().to_string());
+                let d = regs.next().unwrap();
+                let y = regs.next().unwrap();
+                match y.as_str() {
+                    "r0" => {
+                        *pending.entry(d).or_insert(0) += 1;
+                        saves += 1;
+                    }
+                    "r1" => {
+                        pops += 1;
+                        let p = pending.entry(d.clone()).or_insert(0);
+                        assert!(
+                            *p > 0,
+                            "bundle {li}: POP of {d} with no outstanding SAVE (empty slot):\n{asm_src}"
+                        );
+                        *p -= 1;
+                    }
+                    other => {
+                        panic!("producer must never emit f6 Y selector {other} (window law): \n{asm_src}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(saves >= 1 && pops == saves, "balanced SAVE/POP pair: saves={saves} pops={pops}\n{asm_src}");
+    for (d, n) in pending {
+        assert_eq!(n, 0, "SAVE of {d} never POPped (register-slot leak):\n{asm_src}");
+    }
+}

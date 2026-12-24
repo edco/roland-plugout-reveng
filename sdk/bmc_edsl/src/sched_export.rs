@@ -102,6 +102,7 @@ pub struct ImmMetaJson {
 pub enum SpillKind {
     Rematerialized,
     Spilled { scratch_flat_addr: u16 },
+    ShadowSpilled,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -202,6 +203,18 @@ pub struct ExportConfig {
     /// win. Default OFF; promotion rides on pairing it with pressure shaping
     /// (remat of the recurrence operands), NOT on scheduler-knob luck.
     pub fuse_ymacd: bool,
+    /// T2 producer (2026-12-24, ISA-PROMOTION-TICKETS): Stage-B spills take
+    /// the hardware shadow bank (SAVE+POP, 1+1 B-unit words, register free
+    /// in the window, no scratch slot, no T-unit transfer words) instead of
+    /// RAM spill (st+ld, 2 T-unit words + scratch slot). Measured window law
+    /// (probe_f6_shadow_window): SAVE rD frees rD / POP rD restores; one slot
+    /// per register number, latest-SAVE-wins (no nesting); empty-slot ops
+    /// write nothing. Legality gate per law 30 + the window law: pair
+    /// windows DISJOINT (overlapping windows may share a physical register
+    /// at save time = shared slot = clobber), no call inside a window (r7
+    /// clobber), base pinned `mov r7, #16` (slot = int(r7) + D). Default OFF;
+    /// promotion rides on a same-knob relink vs the certified 1,696 base.
+    pub shadow_spill: bool,
     /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
     /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
     /// addresses per block (threshold >= 6 sites) via `mov` copies where no
@@ -263,6 +276,7 @@ impl Default for ExportConfig {
             preserve_imm_widths: false,
             allow_spill: true,
             fuse_ymacd: false,
+            shadow_spill: false,
             fixed_load_dedup_cap: 0,
             max_live_regs: 8,
             scratch_pool: Vec::new(),
@@ -451,6 +465,7 @@ pub fn export_kernel_bundle(
             &live_out,
             cfg,
             &mut scratch_alloc,
+            &mut pinned,
             &mut next_val,
             &mut next_inst,
         )?;
@@ -3288,12 +3303,45 @@ fn is_rematerializable_op(op: &Op, modified_banks: &BTreeSet<(MemBank, u16)>) ->
     }
 }
 
+/// T2 shadow-spill legality gate (window law measured 2026-12-24,
+/// probe_f6_shadow_window):
+///  (1) the new SAVE..POP window must be DISJOINT from every existing shadow
+///      window: overlapping windows can be assigned the SAME physical
+///      register at save time, and the slot is `int(r7) + reg`
+///      (latest-SAVE-wins, no nesting) -> a shared slot clobbers one lane;
+///  (2) no call inside the window: callees may write r7 and the pinned base
+///      (slot address) dies;
+///  (3) non-degenerate window: at least one instruction between SAVE and POP
+///      (that instruction is the register-reuse the producer buys).
+fn shadow_window_legal(
+    blk: &Block,
+    windows: &[(u32, u32)],
+    def_idx: usize,
+    use_idx: usize,
+) -> bool {
+    let (s_new, p_new) = (def_idx + 1, use_idx);
+    if p_new <= s_new + 1 {
+        return false;
+    }
+    for it in &blk.insts[s_new..=p_new] {
+        if matches!(it.op, Op::Call { .. } | Op::CallIfElse { .. }) {
+            return false;
+        }
+    }
+    let pos = |id: u32| blk.insts.iter().position(|x| x.id.0 == id);
+    windows.iter().all(|&(s, p)| match (pos(s), pos(p)) {
+        (Some(s), Some(p)) => !(s < p_new && s_new < p),
+        _ => false,
+    })
+}
+
 fn reduce_register_pressure(
     blk: &mut Block,
     live_in: &BTreeSet<u32>,
     live_out: &BTreeSet<u32>,
     cfg: &ExportConfig,
     scratch: &mut ScratchAllocator,
+    pins: &mut BTreeMap<u32, u8>,
     next_val: &mut u32,
     next_inst: &mut u32,
 ) -> Result<SpillReport, ExportError> {
@@ -3316,6 +3364,8 @@ fn reduce_register_pressure(
 
     let mut events = Vec::new();
     let mut spilled_slot: BTreeMap<u32, MemAddr> = BTreeMap::new();
+    let mut shadow_windows: Vec<(u32, u32)> = Vec::new();
+    let mut shadow_base: Option<ValueId> = None;
     let max_iters = blk.insts.len().max(1) * 4;
 
     for _ in 0..max_iters {
@@ -3362,6 +3412,14 @@ fn reduce_register_pressure(
                 continue;
             }
             let def_inst = &blk.insts[d_idx];
+            // Shadow-token immunity: the token of a SAVE..POP pair IS the
+            // register NUMBER (slot = int(r7)+D, law 25). A RAM spill of the
+            // token reloads it into a FREE register, so POP's slot no longer
+            // equals SAVE's slot (measured emission bug: SAVE r4 / POP r1 =
+            // POP of an empty slot = no write). Never spill a token.
+            if matches!(def_inst.op, Op::ShadowSave { .. }) {
+                continue;
+            }
             if def_inst.pred.is_some() || def_inst.results.len() != 1 {
                 continue;
             }
@@ -3405,7 +3463,81 @@ fn reduce_register_pressure(
                 live_set: live_vec,
                 kind: SpillKind::Rematerialized,
             });
-        } else if let Some((mut u_idx, victim, d_idx)) = stage_b_cand {
+        } else if let Some((mut u_idx, victim, mut d_idx)) = stage_b_cand {
+            // T2 shadow producer (2026-12-24): prefer the hardware shadow
+            // bank over RAM spill when the measured window law gates hold.
+            if cfg.shadow_spill && shadow_window_legal(blk, &shadow_windows, d_idx, u_idx) {
+                let base = match shadow_base {
+                    Some(b) => b,
+                    None => {
+                        let bv = ValueId(*next_val);
+                        *next_val += 1;
+                        let bid = InstId(*next_inst);
+                        *next_inst += 1;
+                        blk.insts.insert(
+                            0,
+                            Inst {
+                                id: bid,
+                                results: vec![bv],
+                                pred: None,
+                                op: Op::Mov(Operand::Imm(
+                                    DspWord::from_f64_nearest(16.0),
+                                    ImmWidth::Imm16,
+                                )),
+                                origin: None,
+                            },
+                        );
+                        pins.insert(bv.0, 7);
+                        d_idx += 1;
+                        u_idx += 1;
+                        shadow_base = Some(bv);
+                        bv
+                    }
+                };
+                let save_val = ValueId(*next_val);
+                *next_val += 1;
+                let save_id = InstId(*next_inst);
+                *next_inst += 1;
+                let def_origin = blk.insts[d_idx].origin;
+                blk.insts.insert(
+                    d_idx + 1,
+                    Inst {
+                        id: save_id,
+                        results: vec![save_val],
+                        pred: None,
+                        op: Op::ShadowSave { v: ValueId(victim), base: Some(base) },
+                        origin: def_origin,
+                    },
+                );
+                u_idx += 1;
+                let fresh_v = ValueId(*next_val);
+                *next_val += 1;
+                let pop_id = InstId(*next_inst);
+                *next_inst += 1;
+                let use_origin = blk.insts[u_idx].origin;
+                for inst in &mut blk.insts[u_idx..] {
+                    rewrite_inst_val(inst, victim, fresh_v.0);
+                }
+                blk.insts.insert(
+                    u_idx,
+                    Inst {
+                        id: pop_id,
+                        results: vec![fresh_v],
+                        pred: None,
+                        op: Op::ShadowPop { tok: save_val, base: Some(base) },
+                        origin: use_origin,
+                    },
+                );
+                shadow_windows.push((save_id.0, pop_id.0));
+                events.push(SpillEvent {
+                    value_id: victim,
+                    at_inst_id,
+                    peak_live_before: peak,
+                    live_set: live_vec,
+                    kind: SpillKind::ShadowSpilled,
+                });
+                continue;
+            }
             // Stage B: Belady spill to a free scratch slot (insert store once after def, reload before distant use).
             let slot = match spilled_slot.get(&victim).copied() {
                 Some(s) => s,
