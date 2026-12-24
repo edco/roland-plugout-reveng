@@ -928,8 +928,8 @@ def _linear_scan_regalloc(
 
     # Collect RMW & fixed-reg hints.
     rmw_from: dict[int, int] = {}
+    rmw_in_users: dict[int, list[int]] = defaultdict(list)
     fixed_allowed: dict[int, set[int]] = {}
-    rmw_in_uses: dict[int, int] = defaultdict(int)
     for i, inst in enumerate(prob.insts):
         cand = inst.candidates[chosen_cand[i]]
         seen_in: set[int] = set()
@@ -937,17 +937,38 @@ def _linear_scan_regalloc(
             rmw_from[out_v] = in_v
             if in_v not in seen_in:
                 seen_in.add(in_v)
-                rmw_in_uses[in_v] += 1
+                rmw_in_users[in_v].append(i)
         for v, allowed in cand.fixed_regs:
             fixed_allowed[v] = fixed_allowed.get(v, set(range(NUM_REGS))) & set(allowed)
 
     # RMW-input legality (see Tier-1 model): an RMW writes its result back into
     # the input register, so a value RMW-consumed by two ops is destroyed by the
-    # first (silicon-observed stereo lane collapse). The union-find below merges
-    # each RMW in/out pair into ONE register group and cannot express "two
-    # distinct registers", so reject the schedule (fallback tiers re-solve).
-    if any(n >= 2 for n in rmw_in_uses.values()):
-        return None
+    # first (silicon-observed stereo lane collapse). Exemptions: complementary
+    # pair-conds (hardware gates <= 1 write) and `f6` shadow-token chains
+    # (register NUMBER = shadow slot, law 25). The union-find below merges each
+    # RMW in/out pair into ONE register group and cannot express "two distinct
+    # registers", so reject the schedule (fallback tiers re-solve).
+    for in_v, users in rmw_in_users.items():
+        if len(users) < 2:
+            continue
+        bad = False
+        for a in range(len(users)):
+            for b in range(a + 1, len(users)):
+                i, j = users[a], users[b]
+                ai, aj = prob.insts[i], prob.insts[j]
+                if (ai.cond_cc is not None and aj.cond_cc is not None
+                        and ai.cond_cc == aj.cond_cc
+                        and ai.cond_negate != aj.cond_negate):
+                    continue
+                if (ai.candidates[chosen_cand[i]].mnemonic == "f6"
+                        and aj.candidates[chosen_cand[j]].mnemonic == "f6"):
+                    continue
+                bad = True
+                break
+            if bad:
+                break
+        if bad:
+            return None
 
     # Coalesce RMW-tied values via union-find so an unrelated interval can never
     # steal a register needed by a later member of the same RMW chain.
@@ -1313,6 +1334,21 @@ def schedule_block_cpsat(
     # Stock keeps one input register per lane (seg42.s:2684/2686). Forbid two
     # distinct ops picking RMW encodings on a shared input; non-RMW fallbacks
     # (`mac_p1`/`mac_p1w2`) keep the lane registers distinct at equal word count.
+    # EXEMPT (measured-law sharing, by design):
+    #  - `f6` shadow-bank token chains: the register NUMBER is the shadow slot
+    #    index (law 25, silicon probe; SAVE/POP/PEEK on one token is the design).
+    #  - complementary pair-conds: `cond cc,0,x | mov D,a` / `cond cc,1,x`
+    #    predicated selects share the base register; hardware gates <= 1
+    #    write per (cc, polarity) word, so at most one RMW executes.
+    def _rmw_pair_exempt(i: int, j: int) -> bool:
+        ai, aj = prob.insts[i], prob.insts[j]
+        return (
+            ai.cond_cc is not None
+            and aj.cond_cc is not None
+            and ai.cond_cc == aj.cond_cc
+            and ai.cond_negate != aj.cond_negate
+        )
+
     rmw_users: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for i, inst in enumerate(prob.insts):
         for k, cand in enumerate(inst.candidates):
@@ -1325,8 +1361,15 @@ def schedule_block_cpsat(
             for b in range(a + 1, len(users)):
                 i, k = users[a]
                 j, l = users[b]
-                if i != j:
-                    model.Add(active_cand[i][k] + active_cand[j][l] <= 1)
+                if i == j:
+                    continue
+                if _rmw_pair_exempt(i, j):
+                    continue
+                mi = prob.insts[i].candidates[k].mnemonic
+                mj = prob.insts[j].candidates[l].mnemonic
+                if mi == "f6" and mj == "f6":
+                    continue
+                model.Add(active_cand[i][k] + active_cand[j][l] <= 1)
 
     for i, inst in enumerate(prob.insts):
         multi = len(inst.candidates) > 1
