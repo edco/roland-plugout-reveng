@@ -929,12 +929,25 @@ def _linear_scan_regalloc(
     # Collect RMW & fixed-reg hints.
     rmw_from: dict[int, int] = {}
     fixed_allowed: dict[int, set[int]] = {}
+    rmw_in_uses: dict[int, int] = defaultdict(int)
     for i, inst in enumerate(prob.insts):
         cand = inst.candidates[chosen_cand[i]]
+        seen_in: set[int] = set()
         for in_v, out_v in cand.rmw_pairs:
             rmw_from[out_v] = in_v
+            if in_v not in seen_in:
+                seen_in.add(in_v)
+                rmw_in_uses[in_v] += 1
         for v, allowed in cand.fixed_regs:
             fixed_allowed[v] = fixed_allowed.get(v, set(range(NUM_REGS))) & set(allowed)
+
+    # RMW-input legality (see Tier-1 model): an RMW writes its result back into
+    # the input register, so a value RMW-consumed by two ops is destroyed by the
+    # first (silicon-observed stereo lane collapse). The union-find below merges
+    # each RMW in/out pair into ONE register group and cannot express "two
+    # distinct registers", so reject the schedule (fallback tiers re-solve).
+    if any(n >= 2 for n in rmw_in_uses.values()):
+        return None
 
     # Coalesce RMW-tied values via union-find so an unrelated interval can never
     # steal a register needed by a later member of the same RMW chain.
@@ -1290,6 +1303,30 @@ def schedule_block_cpsat(
     for r in range(NUM_REGS):
         if intervals_by_reg[r]:
             model.AddNoOverlap(intervals_by_reg[r])
+
+    # --- RMW-input legality (2026-12-24): a DestRead binding reads register D and
+    # writes the RMW result BACK into D, destroying the input value. If TWO
+    # instructions pick an RMW encoding on the SAME input value (observed on
+    # silicon: k42 stereo L/R chains sharing one coefficient/accumulator load,
+    # e.g. two `ymacd` writing the same register -> lane collapse 0x212d==0x212e,
+    # cert v2 Test B 21-cell FAIL), the first RMW destroys the second's input.
+    # Stock keeps one input register per lane (seg42.s:2684/2686). Forbid two
+    # distinct ops picking RMW encodings on a shared input; non-RMW fallbacks
+    # (`mac_p1`/`mac_p1w2`) keep the lane registers distinct at equal word count.
+    rmw_users: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for i, inst in enumerate(prob.insts):
+        for k, cand in enumerate(inst.candidates):
+            for in_v, _out_v in cand.rmw_pairs:
+                rmw_users[in_v].append((i, k))
+    for _in_v, users in rmw_users.items():
+        if len(users) < 2:
+            continue
+        for a in range(len(users)):
+            for b in range(a + 1, len(users)):
+                i, k = users[a]
+                j, l = users[b]
+                if i != j:
+                    model.Add(active_cand[i][k] + active_cand[j][l] <= 1)
 
     for i, inst in enumerate(prob.insts):
         multi = len(inst.candidates) > 1
