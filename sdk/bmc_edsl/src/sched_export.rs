@@ -421,6 +421,29 @@ pub fn export_kernel_bundle(
         // A slot; only consumers with ISA `immediate: true` slots fuse).
         inline_single_use_imms(&mut work.blocks[bi], &work.poked_imms, &rules, cfg);
 
+        // 1d''. RMW-input legality (2026-12-24, cert v2 Test B root cause):
+        // the DestRead binding writes the RMW result BACK into the D input
+        // register, destroying the input value. A value feeding the D input of
+        // TWO ops (stereo L/R lattice pairs sharing one coefficient-page load:
+        // k42 bb0 value 5730/5745, the mix coefficient `c1e7/8`) makes the
+        // first RMW destroy the second's input and its write clobber the first
+        // lane's result (measured on silicon: 0x212d == 0x212e lane collapse).
+        // Where a consumer has a non-RMW spelling (`mac_p1w2`) the scheduler's
+        // mutual-exclusion constraint repairs the pair; register x register
+        // products are A-family `ymacd`-only, so the producer must be cloned
+        // per consumer (stock law: each lane owns its coefficient register,
+        // seg42.s:2684/2686). Clone legality = the `sink_readonly_loads` law:
+        // pure fixed-cell load / literal mov with no aliasing store between
+        // the def and the clone point.
+        split_shared_rmw_inputs(
+            &mut work.blocks[bi],
+            &work.poked_imms,
+            &rules,
+            cfg,
+            &mut next_val,
+            &mut next_inst,
+        );
+
         // 2. Pre-scheduling register-pressure pass (Stage A remat + Stage B Belady spill).
         let report = reduce_register_pressure(
             &mut work.blocks[bi],
@@ -3460,6 +3483,123 @@ fn reduce_register_pressure(
         final_peak_live: final_peak,
         events,
     })
+}
+
+/// Split RMW input values that feed the DestRead (register-destroying) input
+/// of two or more ops when any consumer is RMW-ONLY (every candidate carries
+/// the RMW binding, so the scheduler's mutual-exclusion constraint cannot be
+/// satisfied): clone the pure producer once per consumer so each RMW chain
+/// owns its D register. Legality mirrors `sink_readonly_loads` (no aliasing
+/// store between def and clone point). Returns clones inserted (for tests).
+fn split_shared_rmw_inputs(
+    blk: &mut Block,
+    poked_imms: &[PokedDecl],
+    rules: &EmittableRules<'_>,
+    cfg: &ExportConfig,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) -> usize {
+    let mut rmw_any: Vec<BTreeSet<u32>> = Vec::with_capacity(blk.insts.len());
+    let mut rmw_all: Vec<BTreeSet<u32>> = Vec::with_capacity(blk.insts.len());
+    for inst in &blk.insts {
+        let cands = enumerate_candidates(blk.id, inst, poked_imms, rules, cfg).unwrap_or_default();
+        if cands.is_empty() {
+            rmw_any.push(BTreeSet::new());
+            rmw_all.push(BTreeSet::new());
+            continue;
+        }
+        let mut any = BTreeSet::new();
+        for c in &cands {
+            any.extend(c.rmw_pairs.iter().map(|(inv, _)| *inv));
+        }
+        // Values that are RMW inputs in EVERY candidate of this inst.
+        let mut all = any.clone();
+        for c in &cands {
+            let cset: BTreeSet<u32> = c.rmw_pairs.iter().map(|(inv, _)| *inv).collect();
+            all.retain(|v| cset.contains(v));
+        }
+        rmw_any.push(any);
+        rmw_all.push(all);
+    }
+
+    let mut users: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (j, set) in rmw_any.iter().enumerate() {
+        for v in set {
+            users.entry(*v).or_default().push(j);
+        }
+    }
+    let def_pos: BTreeMap<u32, usize> = blk
+        .insts
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.results.len() == 1 && it.pred.is_none())
+        .map(|(j, it)| (it.results[0].0, j))
+        .collect();
+
+    // Sink law: a fixed-cell load may be re-issued at `pos` iff no aliasing
+    // store intervenes between its def and `pos`.
+    let load_cloneable = |addr: &MemRef, def: usize, pos: usize, blk: &Block| -> bool {
+        let MemRef::Fixed(a) = addr else { return false };
+        ((def + 1)..=pos).all(|j| match &blk.insts[j].op {
+            Op::StoreDirect { addr: sa, .. } => match sa {
+                MemRef::Fixed(s) => *s != *a,
+                _ => false,
+            },
+            Op::StoreIndexed { bank, .. } | Op::StoreRegIndirect { bank, .. } => *bank != a.bank,
+            Op::TapRequest { .. } => a.bank != MemBank::Bank2,
+            Op::Call { .. } | Op::CallIfElse { .. } | Op::TailCall { .. } | Op::Ret { .. }
+            | Op::Opaque { .. } => false,
+            _ => true,
+        })
+    };
+
+    let mut clones = 0usize;
+    for (&v, ul) in &users {
+        if ul.len() < 2 {
+            continue;
+        }
+        if !ul.iter().any(|j| rmw_all[*j].contains(&v)) {
+            // Every consumer has a non-RMW spelling: the scheduler's
+            // mutual-exclusion law repairs the pair; no clone needed.
+            continue;
+        }
+        let Some(&d) = def_pos.get(&v) else { continue };
+        let clone_op: Op = match &blk.insts[d].op {
+            Op::LoadDirect(MemRef::Fixed(_)) => blk.insts[d].op.clone(),
+            Op::Mov(Operand::Imm(..)) | Op::Mov(Operand::Poked(..)) => blk.insts[d].op.clone(),
+            _ => continue,
+        };
+        // Consumer 0 keeps the original value; give consumers 1.. their own
+        // clone. Insert in DESCENDING position order so indices stay valid.
+        for &c in ul[1..].iter().rev() {
+            let op = match &clone_op {
+                Op::LoadDirect(addr) if !load_cloneable(addr, d, c, blk) => continue,
+                _ => clone_op.clone(),
+            };
+            let fresh_v = ValueId(*next_val);
+            *next_val += 1;
+            let fresh_i = InstId(*next_inst);
+            *next_inst += 1;
+            let origin = blk.insts[c].origin;
+            let mut consumer = blk.insts[c].clone();
+            if !rewrite_inst_val(&mut consumer, v, fresh_v.0) {
+                continue;
+            }
+            blk.insts[c] = consumer;
+            blk.insts.insert(
+                c,
+                Inst {
+                    id: fresh_i,
+                    results: vec![fresh_v],
+                    pred: None,
+                    op,
+                    origin,
+                },
+            );
+            clones += 1;
+        }
+    }
+    clones
 }
 
 /// Sink pure `LoadDirect` instructions immediately before their first consumer whenever
