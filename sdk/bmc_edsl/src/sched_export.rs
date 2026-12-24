@@ -3488,6 +3488,45 @@ fn fuse_ymacd(blk: &mut Block) {
         }
     }
 
+    // Round-2 shape (2026-12-24): fuse ONLY non-recurrence sites. In the
+    // fully-unrolled IR a resonance-accumulator "recurrence" is structurally
+    // a chain: an Add result consumed by a later multiplier (the state feeds
+    // the next product). Measured: fusing chain members removes the product
+    // `t` register break-point and the remat/spill regrowth (+237 words)
+    // swamps the per-site win. Non-chain sites (product + addend into a
+    // value that never re-enters a multiplier: gain stages, envelope
+    // outputs, one-shot coefficient math) keep the break-point irrelevant.
+    let mut feeds_mul: BTreeSet<u32> = BTreeSet::new();
+    for inst in &blk.insts {
+        match &inst.op {
+            // Plain products: every operand feeds a product term.
+            Op::Mul(..) | Op::Newton { .. } | Op::Newton1 { .. } => {
+                feeds_mul.extend(inst_reads(inst));
+            }
+            // Accumulate-multiply `mad rD = addend + a*b`: the CHAIN members
+            // are the multiplied operands a, b; the addend is the fresh
+            // input term, not chain continuation.
+            Op::Mad { mul_a, mul_b, .. } => {
+                if let Operand::Val(v) = mul_a {
+                    feeds_mul.insert(v.0);
+                }
+                if let Operand::Val(v) = mul_b {
+                    feeds_mul.insert(v.0);
+                }
+            }
+            Op::Ymacd { x, d, .. } => {
+                if let Operand::Val(v) = x {
+                    feeds_mul.insert(v.0);
+                }
+                if let Operand::Val(v) = d {
+                    feeds_mul.insert(v.0);
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_chain = |v: ValueId| feeds_mul.contains(&v.0);
+
     let mut drop: Vec<usize> = Vec::new();
     let dbg = std::env::var("FUSE_YMACD_DEBUG").is_ok();
     let mut n_add = 0usize;
@@ -3512,6 +3551,12 @@ fn fuse_ymacd(blk: &mut Block) {
             }
             _ => continue,
         };
+        // Non-recurrence filter: the add result must not re-enter a
+        // multiplier (chain member).
+        let n_res = blk.insts[i].results[0];
+        if is_chain(n_res) {
+            continue;
+        }
         n_add += 1;
         for (t_op, y_op) in [(l, r), (r, l)] {
             let Operand::Val(tv) = t_op else { continue };
