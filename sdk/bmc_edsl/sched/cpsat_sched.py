@@ -180,6 +180,12 @@ class Candidate:
     # Bridge `emit_forbidden` law (e.g. DSP5 `add3`): legal packing option,
     # never a legal pick. See `_forbidden_mnemonics` repair in the block loop.
     forbidden: bool = False
+    # `f6` shadow-bank Y selector (law 25): 0=PUSH, 1=POP, 2=SWAP,
+    # 3..f non-stack / opaque. `None` = not an `f6` candidate, OR an `f6`
+    # from a legacy prog.json exported before the field existed - the
+    # latter makes `match_shadow_pairs` fall back to the pre-2026-12-26
+    # shape heuristic (with a one-time stderr warning per block).
+    f6_y: int | None = None
 
 
 @dataclass(frozen=True)
@@ -239,6 +245,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
                 fixed_regs=tuple((f[0], tuple(f[1])) for f in c.get("fixed_regs", ())),
                 adj_regs=tuple((a[0], a[1], a[2]) for a in c.get("adj_regs", ())),
                 forbidden=bool(c.get("forbidden", False)),
+                f6_y=(int(c["f6_y"]) if c.get("f6_y") is not None else None),
             )
             for c in item["candidates"]
         )
@@ -307,27 +314,47 @@ class ShadowPair:
     token: int
 
 
+# One legacy-f6 warning per block: match_shadow_pairs runs several times per
+# problem (parse, CP-SAT constraints, post-check); the block identity key is
+# (name, inst ids), stable across those calls.
+_LEGACY_F6_WARNED: set[tuple] = set()
+
+
 def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
     """
-    Pair this block's `f6` nodes into per-register LIFO stack windows: a window
-    is a token value PRODUCED by one `f6` node (PUSH, Y=0) and CONSUMED by
-    exactly one other `f6` node (POP, Y=1). Enforced where a strict window
-    exists (relink-1 lesson: a broken window is a producer bug, never
-    something the scheduler papers over):
-      * a window's PUSH and POP must be distinct nodes (self-consuming f6 op
-        = producer bug -> explicit error);
-      * predicated (`cond`) window nodes are rejected: cpsat_sched has no
-        measured law for them, and an asymmetric PUSH-skipped/POP-executed
-        window drains the hardware stack out of order;
-      * window nodes must carry a single candidate (the fixed B-unit encoding).
-    Pass-through (NOT windows, no stack law):
-      * `f6` ops whose output feeds only ordinary ops - the stock corpus
-        encoding family (law 25's 200-word f6 census is the h-advance/WS-A
-        class), which lifted stock programs legitimately contain;
-      * slots read by SEVERAL f6 ops - the export schema cannot tell the POP
-        (Y=1, drains) from PEEK/SWAP (Y=2, reads without draining) consumers
-        (both are `f6` rmw (tok, out)), and Y=2 is out of scope for this law
-        (the law25 save+pop+peek pin relies on these passing through).
+    Pair this block's `f6` nodes into per-register LIFO stack windows using
+    the candidate's explicit `f6_y` selector (law 25): a window is a token
+    value PRODUCED by one PUSH (`f6_y == 0`) node and CONSUMED by exactly one
+    POP (`f6_y == 1`) node. Rules (relink-1 lesson: a broken window is a
+    producer bug, never something the scheduler papers over):
+      * Y=0 (PUSH): its token must have EXACTLY ONE Y=1 consumer in the
+        block. Zero Y=1 consumers - even when the token feeds ordinary ops -
+        or >= 2 raise ShadowPairingError (unpaired PUSH drains the hardware
+        stack; the corpus h-advance/WS-A census class pairs 1:1 at lift time,
+        lift.rs bundle-scope shadow model, seg42 intra-sample pairs).
+      * Y=1 (POP): its input token must be produced in-block by exactly one
+        Y=0 f6 node. A non-f6 producer (e.g. `mov`) or a missing producer
+        (cross-block live_in token) raises ShadowPairingError.
+      * Y=2 (SWAP): EXCLUDED from the Y=1 consumer counts, so the law25
+        SAVE+POP+SWAP shape (one Y=0, one Y=1, one Y=2 on one token) forms a
+        valid window. SWAP mutates BOTH rD and top-of-stack (not a pure
+        consumer), and its ordering relative to the (p_i, q_i) window is NOT
+        yet constrained - Y=2 LIFO ordering is open law work, out of scope.
+      * Y=3..f: pass-through (non-stack / opaque spellings: Y=b writes 0.0
+        [unexplained]; Y=c..f is (rD + h(Y-8)) mod 512; only Y=3,4,6,7 are
+        proven inert on rD and the stack). Neither producer nor window
+        consumer; no error.
+      * f6_y is None on an `f6` candidate (legacy prog.json exported before
+        the field): warn once per block on stderr and fall back to the
+        pre-2026-12-26 SHAPE heuristic below (multi-reader slots pass
+        through unconstrained) so byte-stable relinks of old exports hold.
+    Structural rejections on every Y=0/Y=1 node (any position in
+    `candidates`), legacy path: window endpoints only:
+      * a node consuming its own token (self-consuming f6 op = producer bug);
+      * predicated (`cond`) nodes: cpsat_sched has no measured law, and an
+        asymmetric PUSH-skipped/POP-executed window drains the stack out of
+        order;
+      * multi-candidate instructions (f6 must be one fixed B-unit encoding).
     The register tie `reg(p_i) == reg(q_i)` is structural, not scheduled: the
     f6 candidates' `rmw_pairs` chain `reg(v@PUSH) == reg(token) == reg(dst@POP)`
     via the rmw binding `model.Add(reg_var[out_v] == reg_var[in_v])` (section D
@@ -348,46 +375,123 @@ def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
         for v in prob.insts[i].inputs:
             if v in producers:
                 consumers[v].append(i)
-    pairs: list[ShadowPair] = []
-    for tok in sorted(producers):
-        f6_cons = sorted(set(consumers.get(tok, ())))
-        if not f6_cons:
-            # Plain (non-window) f6 op: its output feeds ordinary ops. This is
-            # the stock corpus encoding family (law 25's 200-word census is
-            # the h-advance/WS-A class) and lifted stock programs legitimately
-            # contain these. They are NOT shadow windows: scheduled verbatim
-            # as ordinary B-unit ops, with the LIFO law not applicable.
-            continue
-        push_i = producers[tok]
-        if len(f6_cons) > 1:
-            # One slot, several readers: the export schema cannot distinguish
-            # the POP (Y=1, drains) from PEEK/SWAP (Y=2, reads without
-            # draining) consumers (both are `f6` rmw (tok, out)), and Y=2 is
-            # explicitly out of scope for the LIFO law. Such multi-reader slots
-            # pass through unconstrained (the law25 save+pop+peek pin relies
-            # on this); only strict 1:1 PUSH..POP windows get the stack law.
-            continue
-        pop_i = f6_cons[0]
-        if pop_i == push_i:
+
+    def ys(i: int) -> set[int]:
+        return {c.f6_y for c in prob.insts[i].candidates
+                if c.mnemonic == "f6" and c.f6_y is not None}
+
+    def role_name(i: int) -> str:
+        return "PUSH" if 0 in ys(i) and 1 not in ys(i) else (
+            "POP" if 1 in ys(i) and 0 not in ys(i) else "PUSH/POP")
+
+    def check_node(idx: int) -> None:
+        inst = prob.insts[idx]
+        if inst.cond_cc is not None:
             raise ShadowPairingError(
-                f"block {prob.name}: f6 inst {prob.insts[push_i].inst_id} "
-                f"consumes its own token {tok}"
+                f"block {prob.name}: predicated f6 {role_name(idx)} inst_id={inst.inst_id} "
+                f"(cond_cc={inst.cond_cc}): asymmetric predication drains/refills "
+                f"the per-register hardware stack out of order; no measured law"
             )
-        pairs.append(ShadowPair(push_idx=push_i, pop_idx=pop_i, token=tok))
-    for p in pairs:
-        for role, idx in (("PUSH", p.push_idx), ("POP", p.pop_idx)):
-            inst = prob.insts[idx]
-            if inst.cond_cc is not None:
+        if len(inst.candidates) != 1:
+            raise ShadowPairingError(
+                f"block {prob.name}: f6 {role_name(idx)} inst_id={inst.inst_id} has "
+                f"{len(inst.candidates)} candidates; f6 must be one fixed B-unit encoding"
+            )
+
+    def is_role(i: int, y: int) -> bool:
+        # Any-position check: a Y=0/1 f6 candidate among MANY candidates is
+        # still a stack op (the len(candidates)==1 law below rejects it).
+        return any(c.mnemonic == "f6" and c.f6_y == y for c in prob.insts[i].candidates)
+
+    pairs: list[ShadowPair] = []
+
+    if any(not ys(i) for i in f6_idx):
+        # Legacy prog.json: an f6 candidate carries no f6_y. Warn once per
+        # block, fall back to the shape heuristic.
+        key = (prob.name, tuple(inst.inst_id for inst in prob.insts))
+        if key not in _LEGACY_F6_WARNED:
+            _LEGACY_F6_WARNED.add(key)
+            print(f"cpsat_sched: block {prob.name}: f6 candidates carry no "
+                  f"f6_y (legacy prog.json): pairing falls back to the "
+                  f"pre-2026-12-26 shape heuristic; re-export to enforce "
+                  f"strict PUSH/POP pairing", file=sys.stderr)
+        for tok in sorted(producers):
+            f6_cons = sorted(set(consumers.get(tok, ())))
+            if not f6_cons:
+                # Plain (non-window) f6 op: output feeds ordinary ops - the
+                # stock corpus encoding family; not a shadow window.
+                continue
+            push_i = producers[tok]
+            if len(f6_cons) > 1:
+                # Shape-only: cannot tell POP (Y=1) from SWAP (Y=2) readers;
+                # pass through unconstrained (law25 save+pop+peek pin).
+                continue
+            pop_i = f6_cons[0]
+            if pop_i == push_i:
                 raise ShadowPairingError(
-                    f"block {prob.name}: predicated f6 {role} inst_id={inst.inst_id} "
-                    f"(cond_cc={inst.cond_cc}): asymmetric predication drains/refills "
-                    f"the per-register hardware stack out of order; no measured law"
+                    f"block {prob.name}: f6 inst {prob.insts[push_i].inst_id} "
+                    f"consumes its own token {tok}"
                 )
-            if len(inst.candidates) != 1:
+            pairs.append(ShadowPair(push_idx=push_i, pop_idx=pop_i, token=tok))
+        for p in pairs:
+            for idx in (p.push_idx, p.pop_idx):
+                check_node(idx)
+        pairs.sort(key=lambda p: p.push_idx)
+        return pairs
+
+    # Y-aware (strict): structural checks on EVERY Y=0/1 node first, so a
+    # multi-candidate or predicated stack op is rejected even when unpaired.
+    for i in f6_idx:
+        if is_role(i, 0) or is_role(i, 1):
+            check_node(i)
+    # POP side: every Y=1 node's input token needs an in-block Y=0 producer.
+    def_map = {v: idx for idx, inst in enumerate(prob.insts) for v in inst.outputs}
+    for i in f6_idx:
+        if not is_role(i, 1):
+            continue
+        for tok in prob.insts[i].inputs:
+            src = producers.get(tok)
+            if src is None:
+                owner = def_map.get(tok)
+                detail = (f"produced by non-f6 inst_id={prob.insts[owner].inst_id}"
+                          if owner is not None else "no in-block producer (live_in?)")
                 raise ShadowPairingError(
-                    f"block {prob.name}: f6 {role} inst_id={inst.inst_id} has "
-                    f"{len(inst.candidates)} candidates; f6 must be one fixed B-unit encoding"
+                    f"block {prob.name}: f6 POP inst_id={prob.insts[i].inst_id} "
+                    f"consumes token {tok} {detail}: a POP without a PUSH producer "
+                    f"reads an unpaired shadow slot"
                 )
+            if not is_role(src, 0):
+                raise ShadowPairingError(
+                    f"block {prob.name}: f6 POP inst_id={prob.insts[i].inst_id} "
+                    f"consumes token {tok} produced by f6 inst_id="
+                    f"{prob.insts[src].inst_id} with Y={sorted(ys(src))}, not Y=0 PUSH"
+                )
+    # PUSH side: every Y=0 node's output token needs EXACTLY ONE Y=1 consumer
+    # (Y=2 SWAP readers are excluded from the count: law25 shape stays legal).
+    for i in f6_idx:
+        if not is_role(i, 0):
+            continue
+        for tok in prob.insts[i].outputs:
+            pops = sorted({j for j in consumers.get(tok, ()) if is_role(j, 1)})
+            if not pops:
+                raise ShadowPairingError(
+                    f"block {prob.name}: f6 PUSH inst_id={prob.insts[i].inst_id} "
+                    f"token {tok} has NO Y=1 POP consumer: an unpaired PUSH drains "
+                    f"the per-register stack across loads (stacks persist)"
+                )
+            if len(pops) > 1:
+                raise ShadowPairingError(
+                    f"block {prob.name}: f6 PUSH inst_id={prob.insts[i].inst_id} "
+                    f"token {tok} has {len(pops)} Y=1 POP consumers "
+                    f"{[prob.insts[j].inst_id for j in pops]}: one PUSH, one POP"
+                )
+            pop_i = pops[0]
+            if pop_i == i:
+                raise ShadowPairingError(
+                    f"block {prob.name}: f6 inst {prob.insts[i].inst_id} "
+                    f"consumes its own token {tok}"
+                )
+            pairs.append(ShadowPair(push_idx=i, pop_idx=pop_i, token=tok))
     pairs.sort(key=lambda p: p.push_idx)
     return pairs
 
@@ -1488,15 +1592,10 @@ def schedule_block_cpsat(
     # was making the shadow spill strictly costlier than RAM spill at real
     # pressure points, for reasons the silicon disproves). The slot-identity
     # binding stays: rmw_pairs give reg(token) == reg(v@SAVE) == reg(POP dest).
-    f6_outs: set[int] = set()
-    f6_ins: set[int] = set()
-    for inst in prob.insts:
-        for cand in inst.candidates:
-            if cand.mnemonic == "f6":
-                for in_v, out_v in cand.rmw_pairs:
-                    f6_ins.add(in_v)
-                    f6_outs.add(out_v)
-    shadow_tokens = (f6_outs & f6_ins) - live_in_set - live_out_set
+    # STRICTLY scoped to MATCHED Y=0/1 window tokens: a Y=2 (SWAP) or Y=3..f
+    # op's in/out values keep full register occupancy (no measured law frees
+    # them; SWAP mutates rD, the corpus spellings write rD).
+    shadow_tokens = {p.token for p in match_shadow_pairs(prob)} - live_in_set - live_out_set
 
     for v in active_vals:
         rv = model.NewIntVar(0, NUM_REGS - 1, f"r_{v}")

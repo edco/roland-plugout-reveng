@@ -158,6 +158,17 @@ pub struct CandidateJson {
     /// matching the `poked_id` / `raw` of the `inst_meta.imms` entries.
     #[serde(default)]
     pub imm_idents: Vec<String>,
+    /// `f6` shadow-bank Y selector: 0=PUSH, 1=POP, 2=SWAP, 3..f non-stack /
+    /// opaque (law 25: Y=b writes 0.0 [unexplained]; Y=c..f is
+    /// `(rD + h(Y-8)) mod 512`; only Y=3,4,6,7 are proven inert on rD and
+    /// the stack). Populated only on `f6` candidates (bridge `Shadow*` IR
+    /// ops), so every other candidate - and the shadow-OFF k42_dsp5
+    /// program, which contains no `f6` - serializes byte-identically.
+    /// The scheduler pairs PUSH/POP windows from THIS field (strict rule);
+    /// the `inst_meta.numbers` Y literal (same source, `shadow_f6_y`) keeps
+    /// driving the asm rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f6_y: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1296,6 +1307,7 @@ fn export_single_block(
                 forbidden: false,
                 imm_fields: Vec::new(),
                 imm_idents: Vec::new(),
+                f6_y: None,
             }],
             cond_cc: maybe_cond.map(|c| c.cc.0),
             cond_negate: maybe_cond.map(|c| c.negate).unwrap_or(false),
@@ -1375,6 +1387,7 @@ fn enumerate_candidates(
             forbidden: false,
             imm_fields: Vec::new(),
             imm_idents: Vec::new(),
+            f6_y: None,
         }]),
 
         // Bundle-level slot-skip `cond` unit word (Tier 2b-B pair conds): a C-unit word
@@ -1392,6 +1405,7 @@ fn enumerate_candidates(
             forbidden: false,
             imm_fields: Vec::new(),
             imm_idents: Vec::new(),
+            f6_y: None,
         }]),
 
         Op::Call { args, arg_regs, ret_regs, .. } => {
@@ -1414,6 +1428,7 @@ fn enumerate_candidates(
                 forbidden: false,
                 imm_fields: Vec::new(),
                 imm_idents: Vec::new(),
+                f6_y: None,
             }])
         }
 
@@ -1437,6 +1452,7 @@ fn enumerate_candidates(
                 forbidden: false,
                 imm_fields: Vec::new(),
                 imm_idents: Vec::new(),
+                f6_y: None,
             }])
         }
 
@@ -1452,6 +1468,7 @@ fn enumerate_candidates(
             forbidden: false,
             imm_fields: Vec::new(),
             imm_idents: Vec::new(),
+            f6_y: None,
         }]),
 
         Op::Ret { values, ret_regs } => {
@@ -1472,6 +1489,7 @@ fn enumerate_candidates(
                 forbidden: false,
                 imm_fields: Vec::new(),
                 imm_idents: Vec::new(),
+                f6_y: None,
             }])
         }
 
@@ -1487,6 +1505,7 @@ fn enumerate_candidates(
             forbidden: false,
             imm_fields: Vec::new(),
             imm_idents: Vec::new(),
+            f6_y: None,
         }]),
 
         // `Select`: predicated `mov` / `f4` / `pow2` overwriting `on_false` in place.
@@ -2092,7 +2111,16 @@ fn try_bind_rule(
     }
 
     // `absyi` has `when.mode >= 1` (immediate Y only) — already enforced above.
-    let _ = op;
+    let f6_y = shadow_f6_y(op);
+    // A `f6` candidate WITHOUT a Y selector would silently downgrade the
+    // scheduler to the legacy shape-heuristic pairing (cpsat_sched). The
+    // bridge maps every `f6` mnemonic from an IR Shadow*/AddHMod512 op, so
+    // a new Op variant feeding `f6` must extend `shadow_f6_y` - fail
+    // loudly, in release builds too.
+    assert!(
+        er.var.mnemonic != "f6" || f6_y.is_some(),
+        "f6 candidate built from a non-Shadow IR op: no Y selector (extend shadow_f6_y)"
+    );
     Some(CandidateJson {
         mnemonic: er.var.mnemonic.clone(),
         unit: er.unit.into(),
@@ -2105,6 +2133,7 @@ fn try_bind_rule(
         forbidden: er.rule.emit_forbidden,
         imm_fields,
         imm_idents,
+        f6_y,
     })
 }
 
@@ -2911,6 +2940,25 @@ fn op_family_hint(op: &Op, candidates: &[CandidateJson]) -> String {
     }
 }
 
+/// Single source of truth for the `f6` shadow-bank Y selector (law 25) of
+/// the IR ops the bridge maps to the `f6` mnemonic: 0=PUSH (ShadowSave),
+/// 1=POP (ShadowPop), 2=SWAP (ShadowPeek spelling; mutates BOTH rD and
+/// top-of-stack), 3..b non-stack markers (ShadowNoop spelling), c..f =
+/// `(rD + h(Y-8)) mod 512` (AddHMod512: Y = 8 + hreg number, h4..h7 ->
+/// 12..15). `None` = not an f6 op. Shared by the candidate builder
+/// (`CandidateJson.f6_y`) and `build_inst_meta` (`numbers["Y"]`) so the
+/// two Y mappings cannot drift.
+fn shadow_f6_y(op: &Op) -> Option<u8> {
+    match op {
+        Op::ShadowSave { .. } => Some(0),
+        Op::ShadowPop { .. } => Some(1),
+        Op::ShadowPeek { .. } => Some(2),
+        Op::ShadowNoop { y } => Some(*y),
+        Op::AddHMod512 { hreg, .. } => Some(8 + *hreg as u8),
+        _ => None,
+    }
+}
+
 fn build_inst_meta(
     inst: &Inst,
     candidates: &[CandidateJson],
@@ -2971,14 +3019,13 @@ fn build_inst_meta(
                 imms.push(m);
             }
         }
-        Op::ShadowSave { .. } => {
+        Op::ShadowSave { .. } | Op::ShadowPop { .. } | Op::ShadowPeek { .. }
+        | Op::ShadowNoop { .. } => {
             // Literal Y selector fields for the f6 shadow bank (emit_asm.py renders
             // `numbers` fields literally; isa.json pins the variant by exact `when.Y`).
-            numbers.insert("Y".into(), 0);
+            // One source with CandidateJson.f6_y (shadow_f6_y) - no drift.
+            numbers.insert("Y".into(), i32::from(shadow_f6_y(&inst.op).unwrap()));
         }
-        Op::ShadowPop { .. } => { numbers.insert("Y".into(), 1); }
-        Op::ShadowPeek { .. } => { numbers.insert("Y".into(), 2); }
-        Op::ShadowNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
         Op::MarkerNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
         Op::Cond { cond, skip_true, skip_false } => {
             // Literal `cond <cc>, <skip_true>, <skip_false>` unit-word fields for `emit_asm.py`.

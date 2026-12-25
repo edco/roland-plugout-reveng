@@ -9,17 +9,23 @@ Offline proofs (no device, no cargo):
 * the same shapes are FEASIBLE across registers (independent hardware stacks)
   and the solver is forced to split registers (crossing) / cap depth per
   register (depth-4);
-* structural pairing is strict for 1:1 PUSH..POP windows: a self-consuming
-  f6 op and a predicated window node raise ShadowPairingError, while the
-  pass-through families - plain corpus f6 ops (output feeds ordinary ops)
-  and multi-reader slots (POP + PEEK/SWAP Y=2, out of scope) - form no
-  window and stay unconstrained (the law25 save+pop+peek pin relies on it);
+* structural pairing is STRICT on the explicit candidate `f6_y` selector
+  (2026-12-26): Y=0 PUSH needs exactly one Y=1 POP consumer, Y=1 POP needs
+  exactly one Y=0 in-block producer, self-consuming / predicated /
+  multi-candidate stack ops raise ShadowPairingError; Y=2 (SWAP - mutates
+  rD AND top-of-stack, ordering vs the window not yet constrained) is
+  excluded from the POP count (the law25 save+pop+swap shape forms one
+  window), Y=3..f spellings pass through, and a LEGACY prog.json whose f6
+  candidates carry no f6_y warns once per block and keeps the old shape
+  heuristic (byte-stable relinks of pre-2026-12-26 exports).
 * the Tier-2 list-schedule fallback cannot drop the law: an ABAB block scheduled
   with mode="list" is rejected by the post-schedule law check.
 
     python3 -m unittest discover -s sdk/bmc_edsl/tests -p "test_*.py"
 """
 
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -40,17 +46,17 @@ def _classes():
     return cs.load_certified_classes(ISA_JSON)
 
 
-def _push(iid, src, tok):
+def _push(iid, src, tok, y=0):
     return cs.InstNode(
         inst_id=iid, inputs=(src,), outputs=(tok,),
-        candidates=(cs.Candidate("f6", "B", rmw_pairs=((src, tok),)),),
+        candidates=(cs.Candidate("f6", "B", rmw_pairs=((src, tok),), f6_y=y),),
     )
 
 
-def _pop(iid, tok, dst):
+def _pop(iid, tok, dst, y=1):
     return cs.InstNode(
         inst_id=iid, inputs=(tok,), outputs=(dst,),
-        candidates=(cs.Candidate("f6", "B", rmw_pairs=((tok, dst),)),),
+        candidates=(cs.Candidate("f6", "B", rmw_pairs=((tok, dst),), f6_y=y),),
     )
 
 
@@ -61,12 +67,13 @@ def _def(iid, v):
     )
 
 
-def _block(insts, deps, pinned=None, name="f6_blk"):
+def _block(insts, deps, pinned=None, name="f6_blk", live_in=()):
     return cs.BlockProblem(
         name=name,
         num_values=1000,
         insts=insts,
         deps=deps,
+        live_in=list(live_in),
         pinned_regs=dict(pinned or {}),
     )
 
@@ -176,37 +183,80 @@ class F6LifoModelTests(unittest.TestCase):
 
 
 class F6PairingInvariantTests(unittest.TestCase):
-    def test_plain_f6_op_is_not_a_window(self):
-        # Stock corpus family: f6 op feeding only ordinary ops -> no window,
-        # no error (lifted stock programs legitimately contain these).
+    """Explicit-f6_y strict pairing (2026-12-26): Y=0 PUSH / Y=1 POP form
+    1:1 windows ONLY; unpaired PUSH (0 or >=2 POP consumers), POP without a
+    PUSH producer, multi-candidate / predicated stack ops all raise.
+    Y=2 (SWAP, mutates rD + top-of-stack, ordering not yet constrained) is
+    excluded from the POP-consumer count; Y=3..f spellings pass through."""
+
+    def test_inert_f6_spellings_pass_through(self):
+        # Y=3..7 + Y=0xb/0xc: non-stack / opaque spellings (Y=c..f is
+        # (rD + h(Y-8)) mod 512): no window, no consumer requirement.
+        for y in (3, 4, 6, 7, 0xb, 0xc):
+            insts = [_def(100, 0), _push(200, 0, 1, y=y), _def(101, 5)]
+            prob = _block(insts, [])
+            self.assertEqual(cs.match_shadow_pairs(prob), [], f"Y={y:#x}")
+
+    def test_push_without_pop_rejected(self):
+        # Strict Y rule replaces the legacy "feeds only ordinary ops =
+        # plain op" pass-through: an unpaired PUSH drains the stack (stacks
+        # persist across loads).
         insts = [_def(100, 0), _push(200, 0, 1), _def(101, 5)]
         prob = _block(insts, [])
-        self.assertEqual(cs.match_shadow_pairs(prob), [])
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
 
-    def test_window_without_pop_feeds_ordinary_ops_is_plain_op(self):
-        insts = [_def(100, 0), _push(200, 0, 1), _pop(300, 1, 2)]
+    def test_push_with_two_pops_rejected(self):
+        insts = [_def(100, 0), _push(200, 0, 1), _pop(300, 1, 2), _pop(301, 1, 3)]
+        prob = _block(insts, [])
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
+
+    def test_law25_shape_push_pop_swap_window_forms(self):
+        # law25 pin shape: one Y=0, one Y=1, one Y=2 (SWAP) on one token:
+        # Y=2 is excluded from the POP count -> exactly one window (push,pop);
+        # the SWAP passes through (its LIFO ordering is open law work).
+        swap = cs.InstNode(
+            inst_id=301, inputs=(1,), outputs=(3,),
+            candidates=(cs.Candidate("f6", "B", rmw_pairs=((1, 3),), f6_y=2),),
+        )
+        insts = [_def(100, 0), _push(200, 0, 1), _pop(300, 1, 2), swap]
         prob = _block(insts, [])
         pairs = cs.match_shadow_pairs(prob)
         self.assertEqual(len(pairs), 1)
+        self.assertEqual((pairs[0].push_idx, pairs[0].pop_idx, pairs[0].token), (1, 2, 1))
 
-    def test_multi_reader_slot_passes_through(self):
-        # One slot, several f6 readers (the POP + PEEK/SWAP Y=2 family the
-        # law25 pin exercises): schema cannot separate the readers, Y=2 is out
-        # of scope, so the slot passes through WITHOUT a window (no LIFO law),
-        # and must not raise.
-        insts = [
-            _def(100, 0),
-            _push(200, 0, 1),
-            _pop(300, 1, 2),
-            _pop(301, 1, 3),
-        ]
+    def test_pop_from_plain_mov_rejected(self):
+        insts = [_def(100, 0), _pop(300, 0, 2)]  # POP fed by a mov-defined value
         prob = _block(insts, [])
-        self.assertEqual(cs.match_shadow_pairs(prob), [])
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
+
+    def test_pop_from_live_in_rejected_cleanly(self):
+        # Token with NO in-block producer (cross-block live_in): a clean
+        # ShadowPairingError, never a KeyError.
+        prob = _block([_pop(300, 5, 2)], [], live_in=(5,))
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
+
+    def test_multi_candidate_f6_role_rejected(self):
+        # A Y=0/1 f6 candidate at a NON-FIRST position is still a stack op:
+        # the single-candidate law rejects it.
+        multi = cs.InstNode(
+            inst_id=200, inputs=(0,), outputs=(1,),
+            candidates=(
+                cs.Candidate("mov", "B"),
+                cs.Candidate("f6", "B", rmw_pairs=((0, 1),), f6_y=0),
+            ),
+        )
+        prob = _block([_def(100, 0), multi, _pop(300, 1, 2)], [])
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
 
     def test_self_consuming_f6_rejected(self):
         self_loop = cs.InstNode(
             inst_id=200, inputs=(1,), outputs=(1,),
-            candidates=(cs.Candidate("f6", "B", rmw_pairs=((1, 1),)),),
+            candidates=(cs.Candidate("f6", "B", rmw_pairs=((1, 1),), f6_y=0),),
         )
         prob = _block([self_loop], [])
         with self.assertRaises(cs.ShadowPairingError):
@@ -219,7 +269,7 @@ class F6PairingInvariantTests(unittest.TestCase):
             "insts": [
                 {"inst_id": 200, "inputs": [1], "outputs": [1],
                  "candidates": [{"mnemonic": "f6", "unit": "B",
-                                 "rmw_pairs": [[1, 1]]}]},
+                                 "rmw_pairs": [[1, 1]], "f6_y": 0}]},
             ],
         }
         with self.assertRaises(cs.ShadowPairingError):
@@ -229,7 +279,7 @@ class F6PairingInvariantTests(unittest.TestCase):
         p = _push(200, 0, 1)
         pred_push = cs.InstNode(
             inst_id=200, inputs=(0,), outputs=(1,),
-            candidates=(cs.Candidate("f6", "B", rmw_pairs=((0, 1),)),),
+            candidates=(cs.Candidate("f6", "B", rmw_pairs=((0, 1),), f6_y=0),),
             cond_cc=2,
         )
         prob = _block([_def(100, 0), pred_push, _pop(300, 1, 2)], [])
@@ -242,6 +292,41 @@ class F6PairingInvariantTests(unittest.TestCase):
         pairs = cs.match_shadow_pairs(prob)
         self.assertEqual(len(pairs), 1)
         self.assertEqual((pairs[0].push_idx, pairs[0].pop_idx, pairs[0].token), (1, 2, 1))
+
+    def test_legacy_missing_f6_y_warns_once_and_keeps_shape_rules(self):
+        # f6 candidates with f6_y=None (legacy prog.json): ONE stderr warning
+        # per block, and the pre-2026-12-26 shape heuristic is preserved
+        # (balanced pair found; 2-reader slot passes through unconstrained).
+        legacy_push = cs.InstNode(
+            inst_id=200, inputs=(0,), outputs=(1,),
+            candidates=(cs.Candidate("f6", "B", rmw_pairs=((0, 1),)),),
+        )
+        prob = _block([_def(100, 0), legacy_push, _pop(300, 1, 2, y=None)],
+                      [], name="legacy_warn_once")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            pairs = cs.match_shadow_pairs(prob)
+            pairs2 = cs.match_shadow_pairs(prob)  # 2nd call: no re-warn
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs, pairs2)
+        self.assertEqual(buf.getvalue().count("legacy prog.json"), 1)
+        # Legacy multi-reader slot (POP + POP) still passes through (no error).
+        legacy2 = _block(
+            [_def(100, 0),
+             cs.InstNode(inst_id=200, inputs=(0,), outputs=(1,),
+                         candidates=(cs.Candidate("f6", "B", rmw_pairs=((0, 1),)),)),
+             _pop(300, 1, 2, y=None), _pop(301, 1, 3, y=None)],
+            [], name="legacy_multi_reader")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cs.match_shadow_pairs(legacy2), [])
+        # And the legacy self-consuming shape still raises.
+        self_loop = cs.InstNode(
+            inst_id=200, inputs=(1,), outputs=(1,),
+            candidates=(cs.Candidate("f6", "B", rmw_pairs=((1, 1),)),),
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(cs.ShadowPairingError):
+                cs.match_shadow_pairs(_block([self_loop], [], name="legacy_self"))
 
 
 class F6FallbackLawTests(unittest.TestCase):

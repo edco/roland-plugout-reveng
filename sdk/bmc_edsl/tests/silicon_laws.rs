@@ -333,6 +333,18 @@ fn law25_f6_shadow_bank_save_pop_peek() {
     .expect("export shadow bank kernel");
     let emitted = run_py_pipeline("law25_f6_shadow", &exported, &isa_path, "auto");
     let asm_src = emitted["asm"].as_str().unwrap();
+    // The scheduler's strict PUSH/POP pairing reads CandidateJson.f6_y:
+    // the export must carry it on every f6 candidate (0=PUSH, 1=POP, 2=SWAP).
+    let f6_ys: Vec<Option<u8>> = exported.blocks.iter()
+        .flat_map(|b| b.insts.iter())
+        .flat_map(|i| i.candidates.iter())
+        .filter(|c| c.mnemonic == "f6")
+        .map(|c| c.f6_y)
+        .collect();
+    assert_eq!(
+        f6_ys, vec![Some(0), Some(1), Some(2)],
+        "exported f6 candidates must carry f6_y PUSH/POP/SWAP"
+    );
     assert!(
         asm_src.contains("f6 r") && asm_src.contains(", r0")
             && asm_src.contains(", r1") && asm_src.contains(", r2"),
