@@ -420,19 +420,23 @@ pub enum Op {
     ReadF5 { y: u8 },
     /// `f6`: `d <- (d + hreg) mod 512`
     AddHMod512 { d: ValueId, hreg: HReg },
-    /// `f6 rD, r0` shadow-bank SAVE: `shadow[d] <- pre-bundle r[d]`; `r[d]` unchanged.
-    /// Result is a token (identity copy of `v`) ordering later `ShadowPop`/`ShadowPeek`.
-    /// `base` (law 30, 2026-12-24): the shadow slot is `int(r7) + D`, so a producer
-    /// pair must carry the pinned base-register value (allocated to r7) as a read
-    /// dependency: keeps r7 live+pinned across the pair window.
+    /// `f6 rD, r0` PUSH: push pre-bundle `r[d]` onto `r[d]`'s per-register
+    /// LIFO stack; `r[d]` unchanged. Result is a token (identity copy of `v`)
+    /// ordering later `ShadowPop`/`ShadowPeek`. `base` is vestigial (law 30
+    /// 2026-12-25: the f6 stack has NO base register — P1a/P1h invariance to
+    /// r7 and h4..h7); producers pass `None`.
     ShadowSave { v: ValueId, base: Option<ValueId> },
-    /// `f6 rD, r1` shadow-bank POP: `r[d] <- shadow[d]`, `shadow[d] <- 0`. Result = saved value.
+    /// `f6 rD, r1` POP: pop top of `r[d]`'s stack into `r[d]` (0-gap visible
+    /// to stores/ALU in the next bundle). Result = saved value.
     ShadowPop { tok: ValueId, base: Option<ValueId> },
-    /// `f6 rD, r2` shadow-bank PEEK: `r[d] <- shadow[d]` (shadow kept). Result = saved value.
+    /// `f6 rD, r2` SWAP/XCHG (measured 2026-12-25, PK legs): exchange `r[d]`
+    /// with the top of `r[d]`'s stack; NOT a non-destructive PEEK.
     ShadowPeek { tok: ValueId },
-    /// `f6 rD, rY` Y=3..7: measured NO-OP marker form (vol2 §6; corpus users
-    /// in 47+ segments). 1 B-unit word, no register/memory effect. Result is
-    /// an unused placeholder so the D field has an allocation target.
+    /// `f6 rD, rY` Y=3..7: inert on `rD` and `rD`'s stack under probe
+    /// (vol2 §6; corpus pairs `3/4` and `6/7` 1:1). 1 B-unit word. NOT
+    /// "complete NOPs" (side effects outside rD/stack untested): do not
+    /// emit, preserve verbatim when lifting. Result is an unused
+    /// placeholder so the D field has an allocation target.
     ShadowNoop { y: u8 },
     /// `f7 rD, rY` measured no-op marker (corpus x2,261/1,132 segs; stock
     /// co-bundles with `cond`). 1 B-unit word, no effect; result is an

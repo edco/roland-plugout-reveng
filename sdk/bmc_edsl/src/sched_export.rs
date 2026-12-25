@@ -204,16 +204,18 @@ pub struct ExportConfig {
     /// (remat of the recurrence operands), NOT on scheduler-knob luck.
     pub fuse_ymacd: bool,
     /// T2 producer (2026-12-24, ISA-PROMOTION-TICKETS): Stage-B spills take
-    /// the hardware shadow bank (SAVE+POP, 1+1 B-unit words, register free
+    /// the hardware f6 stack (PUSH+POP, 1+1 B-unit words, register free
     /// in the window, no scratch slot, no T-unit transfer words) instead of
-    /// RAM spill (st+ld, 2 T-unit words + scratch slot). Measured window law
-    /// (probe_f6_shadow_window): SAVE rD frees rD / POP rD restores; one slot
-    /// per register number, latest-SAVE-wins (no nesting); empty-slot ops
-    /// write nothing. Legality gate per law 30 + the window law: pair
-    /// windows DISJOINT (overlapping windows may share a physical register
-    /// at save time = shared slot = clobber), no call inside a window (r7
-    /// clobber), base pinned `mov r7, #16` (slot = int(r7) + D). Default OFF;
-    /// promotion rides on a same-knob relink vs the certified 1,696 base.
+    /// RAM spill (st+ld, 2 T-unit words + scratch slot). Measured law
+    /// (2026-12-25 `probe_f6_arch22..28`, law 25/30): `f6 rD,r0` PUSHes
+    /// pre-bundle rD onto rD's own per-register LIFO stack; `f6 rD,r1` POPs
+    /// top back into rD, 0-gap visible; NO base register (stack identity is
+    /// invariant to r7 and h4..h7). Legality gate: pair windows DISJOINT
+    /// (overlapping windows may share a physical register at save time =
+    /// clobber), no call inside a window (callee clobbers the physical
+    /// register mid-window), and stacks persist across samples so PUSH/POP
+    /// must stay balanced. Default OFF; promotion rides on a same-knob
+    /// relink vs the certified 1,696 base.
     pub shadow_spill: bool,
     /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
     /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
@@ -339,7 +341,6 @@ pub fn export_kernel_bundle(
 
     // 0. Caller-save spill any SSA value live across a subroutine call BEFORE liveness
     //    propagation so downstream blocks seamlessly reference the reloaded `ValueId`.
-    //    Shadow-pair producers return r7 base-register pins (law 30 legality).
     let mut pins_all = pinned_by_block.clone();
     if cfg.allow_spill {
         let spill_pins = spill_live_across_calls_kernel(
@@ -3303,16 +3304,18 @@ fn is_rematerializable_op(op: &Op, modified_banks: &BTreeSet<(MemBank, u16)>) ->
     }
 }
 
-/// T2 shadow-spill legality gate (window law measured 2026-12-24,
-/// probe_f6_shadow_window):
-///  (1) the new SAVE..POP window must be DISJOINT from every existing shadow
-///      window: overlapping windows can be assigned the SAME physical
-///      register at save time, and the slot is `int(r7) + reg`
-///      (latest-SAVE-wins, no nesting) -> a shared slot clobbers one lane;
-///  (2) no call inside the window: callees may write r7 and the pinned base
-///      (slot address) dies;
-///  (3) non-degenerate window: at least one instruction between SAVE and POP
-///      (that instruction is the register-reuse the producer buys).
+/// T2 spill legality gate (per-register f6 stack law measured 2026-12-25,
+/// probe_f6_arch22..28, law 25/30):
+///  (1) the new PUSH..POP window must be DISJOINT from every existing
+///      shadow window: overlapping windows can be assigned the SAME
+///      physical register at save time -> the POP restores the wrong
+///      value into the shared register (stack identity = the register
+///      number; there is no base register);
+///  (2) no call inside the window: callees clobber the physical register
+///      mid-window, and stacks persist across calls, so an open window
+///      straddling a call is unbalanced;
+///  (3) non-degenerate window: at least one instruction between PUSH and
+///      POP (that instruction is the register-reuse the producer buys).
 fn shadow_window_legal(
     blk: &Block,
     windows: &[(u32, u32)],
@@ -3341,7 +3344,7 @@ fn reduce_register_pressure(
     live_out: &BTreeSet<u32>,
     cfg: &ExportConfig,
     scratch: &mut ScratchAllocator,
-    pins: &mut BTreeMap<u32, u8>,
+    _pins: &mut BTreeMap<u32, u8>,
     next_val: &mut u32,
     next_inst: &mut u32,
 ) -> Result<SpillReport, ExportError> {
@@ -3365,7 +3368,6 @@ fn reduce_register_pressure(
     let mut events = Vec::new();
     let mut spilled_slot: BTreeMap<u32, MemAddr> = BTreeMap::new();
     let mut shadow_windows: Vec<(u32, u32)> = Vec::new();
-    let mut shadow_base: Option<ValueId> = None;
     let max_iters = blk.insts.len().max(1) * 4;
 
     for _ in 0..max_iters {
@@ -3412,11 +3414,12 @@ fn reduce_register_pressure(
                 continue;
             }
             let def_inst = &blk.insts[d_idx];
-            // Shadow-token immunity: the token of a SAVE..POP pair IS the
-            // register NUMBER (slot = int(r7)+D, law 25). A RAM spill of the
-            // token reloads it into a FREE register, so POP's slot no longer
-            // equals SAVE's slot (measured emission bug: SAVE r4 / POP r1 =
-            // POP of an empty slot = no write). Never spill a token.
+            // Shadow-token immunity: the token of a SAVE..POP pair identifies
+            // the pair, and with the per-register stack (law 25) POP reads
+            // the stack of ITS register. A RAM spill of the token reloads it
+            // into a FREE register, so POP's register no longer equals
+            // SAVE's register (measured emission bug: SAVE r4 / POP r1 =
+            // POP of a foreign stack). Never spill a token.
             if matches!(def_inst.op, Op::ShadowSave { .. }) {
                 continue;
             }
@@ -3463,37 +3466,11 @@ fn reduce_register_pressure(
                 live_set: live_vec,
                 kind: SpillKind::Rematerialized,
             });
-        } else if let Some((mut u_idx, victim, mut d_idx)) = stage_b_cand {
-            // T2 shadow producer (2026-12-24): prefer the hardware shadow
-            // bank over RAM spill when the measured window law gates hold.
+        } else if let Some((mut u_idx, victim, d_idx)) = stage_b_cand {
+            // T2 shadow producer (2026-12-24): prefer the hardware f6 stack
+            // over RAM spill when the window law gates hold (no base
+            // register: P1a/P1h, law 30).
             if cfg.shadow_spill && shadow_window_legal(blk, &shadow_windows, d_idx, u_idx) {
-                let base = match shadow_base {
-                    Some(b) => b,
-                    None => {
-                        let bv = ValueId(*next_val);
-                        *next_val += 1;
-                        let bid = InstId(*next_inst);
-                        *next_inst += 1;
-                        blk.insts.insert(
-                            0,
-                            Inst {
-                                id: bid,
-                                results: vec![bv],
-                                pred: None,
-                                op: Op::Mov(Operand::Imm(
-                                    DspWord::from_f64_nearest(16.0),
-                                    ImmWidth::Imm16,
-                                )),
-                                origin: None,
-                            },
-                        );
-                        pins.insert(bv.0, 7);
-                        d_idx += 1;
-                        u_idx += 1;
-                        shadow_base = Some(bv);
-                        bv
-                    }
-                };
                 let save_val = ValueId(*next_val);
                 *next_val += 1;
                 let save_id = InstId(*next_inst);
@@ -3505,7 +3482,7 @@ fn reduce_register_pressure(
                         id: save_id,
                         results: vec![save_val],
                         pred: None,
-                        op: Op::ShadowSave { v: ValueId(victim), base: Some(base) },
+                        op: Op::ShadowSave { v: ValueId(victim), base: None },
                         origin: def_origin,
                     },
                 );
@@ -3524,7 +3501,7 @@ fn reduce_register_pressure(
                         id: pop_id,
                         results: vec![fresh_v],
                         pred: None,
-                        op: Op::ShadowPop { tok: save_val, base: Some(base) },
+                        op: Op::ShadowPop { tok: save_val, base: None },
                         origin: use_origin,
                     },
                 );
@@ -4065,7 +4042,7 @@ fn spill_live_across_calls(
     scratch_alloc: &mut ScratchAllocator,
     next_val: &mut u32,
     next_inst: &mut u32,
-    pins: &mut BTreeMap<u32, u8>,
+    _pins: &mut BTreeMap<u32, u8>,
 ) -> Result<Vec<(u32, u32)>, ExportError> {
     let mut all_rewrites: Vec<(u32, u32)> = Vec::new();
     let mut i = 0usize;
@@ -4112,19 +4089,16 @@ fn spill_live_across_calls(
         let mut post_loads = Vec::with_capacity(to_spill.len());
         let mut rewrites: Vec<(u32, u32)> = Vec::with_capacity(to_spill.len());
 
-        // T2 producer (shadow-bank spill) legality per law 30 (2026-12-24):
-        // shadow slot = int(r7) + D. Legal iff
+        // T2 producer (per-register f6 stack spill) legality per law 25/30
+        // (2026-12-25): no base register. Legal iff
         //  (a) the callee is an EXT body (`CallTarget::Abs`: resident stock
         //      exts, bypass-gated, NOT executed on the k42 program -> the
-        //      ambient r7 survives the call), and
-        //  (b) the base is pinned: a `mov r7, #16` producer is emitted and
-        //      its value is a READ operand of every pair member (`base:
-        //      Some`), pinned to r7 via `pins` -> r7 is reserved+pinned
-        //      across the whole pair window; and
-        //  (c) all pair values are SIMULTANEOUSLY live across the call
+        //      physical register in the window survives the call), and
+        //  (b) all pair values are SIMULTANEOUSLY live across the call
         //      (that is what `to_spill` means), so distinct pair members
-        //      occupy distinct physical registers D -> distinct slots.
-        // Callee bodies with r7 writes are exactly the excluded case (a).
+        //      occupy distinct physical registers -> distinct stacks.
+        // Callee bodies that clobber the window register are the excluded
+        // case (a).
         let use_shadow_spill = true;
         let shadow_ok = use_shadow_spill
             && matches!(
@@ -4132,29 +4106,15 @@ fn spill_live_across_calls(
                 Op::Call { target: CallTarget::Abs(_), .. }
                     | Op::CallIfElse { on_true: CallTarget::Abs(_), on_false: CallTarget::Abs(_), .. }
             );
-        let shadow_base: Option<ValueId> = if shadow_ok {
-            let bv = ValueId(*next_val);
-            *next_val += 1;
-            let bid = InstId(*next_inst);
-            *next_inst += 1;
-            pre_stores.push(Inst {
-                id: bid,
-                results: vec![bv],
-                pred: None,
-                op: Op::Mov(Operand::Imm(DspWord::from_f64_nearest(16.0), ImmWidth::Imm16)),
-                origin: None,
-            });
-            pins.insert(bv.0, 7);
-            Some(bv)
-        } else {
-            None
-        };
+        // No r7 base pin: the f6 stack has no base register (P1a/P1h,
+        // law 30). SAVE/POP carry base = None.
+        let shadow_base: Option<ValueId> = None;
 
         for v in to_spill {
-            // NOTE (T2, 2026-12-24): the hardware shadow-bank spill (SAVE+POP,
-            // 1+1 B-unit words, no memory-slot words) ships ON (cert-PASS base
-            // v5 digest 38324a3e, ISA-PROMOTION-TICKETS); legality is the
-            // law-30 `shadow_ok` gate above (ext-only + pinned r7 base).
+            // NOTE (T2, 2026-12-24): the hardware f6-stack spill (PUSH+POP,
+            // 1+1 B-unit words, no memory-slot words) ships ON (cert-PASS
+            // base v5 digest 38324a3e, ISA-PROMOTION-TICKETS); legality is
+            // the `shadow_ok` gate above (ext-only call targets).
             if shadow_ok {
                 let base = shadow_base;
                 let save_val = ValueId(*next_val);

@@ -1482,12 +1482,13 @@ fn law30_stb1_70_bank1_h4_emission() {
 }
 
 // ---------------------------------------------------------------------------
-// Law 30 producer pin (T2, 2026-12-24): shadow slot = int(r7) + D. The
+// Law 30 producer pin (T2, 2026-12-24; UPDATED 2026-12-25): the f6 stack
+// has NO base register (P1a/P1h invariance to r7 and h4..h7), so the
 // shadow-bank spill producer may only fire at EXT-call spill sites
-// (CallTarget::Abs: bypass-gated, r7 survives) and must pin a base value
-// `mov r7, #16` to register 7, read by every SAVE/POP pair member. Sim
-// executes SAVE/POP as identity; the producer must emit the f6 pair forms
-// (not the slot-form st/ld) at legal sites.
+// (CallTarget::Abs: bypass-gated, the window register survives) and must
+// NOT pin a `mov r7, #16` base to r7. Sim executes SAVE/POP as identity;
+// the producer must emit the f6 pair forms (not the slot-form st/ld) at
+// legal sites.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1530,8 +1531,9 @@ fn law30_shadow_spill_producer_gate() {
         "ext-call spill site must offer the shadow f6 SAVE+POP pair: {f6_offers} offers"
     );
     assert!(
-        base_pin.is_some(),
-        "producer must pin the `mov r7, #16` shadow base value to r7 (law 30)"
+        base_pin.is_none(),
+        "producer must NOT pin a `mov r7, #16` base to r7: the f6 stack has \
+         no base register (P1a/P1h, law 30); SAVE/POP carry base = None"
     );
 }
 
@@ -1632,11 +1634,11 @@ fn fuse_ymacd_gate_requires_colive() {
 }
 
 // ---------------------------------------------------------------------------
-// Shadow-spill producer law (T2, 2026-12-24): a Stage-B spill on register
-// pressure must be spelled as an f6 shadow-bank SAVE+POP pair (B-unit words,
-// register free in the window, no scratch slot) when the measured window law
-// (probe_f6_shadow_window) gates hold: one slot per register number
-// (int(r7)+D), POP (Y=1) after SAVE and before any re-SAVE of that register.
+// Shadow-spill producer law (T2, 2026-12-24; header UPDATED 2026-12-25): a
+// Stage-B spill on register pressure must be spelled as an f6 PUSH+POP pair
+// (B-unit words, register free in the window, no scratch slot) when the
+// window law gates hold: per-register LIFO stack, NO base register
+// (P1a/P1h); POP (Y=1) after PUSH and stack-balanced per register.
 // The producer's gate pair-disjoins windows at export; this pin checks the
 // emitted asm honors the per-register SAVE-before-POP ordering law.
 // ---------------------------------------------------------------------------
@@ -1681,8 +1683,8 @@ fn law31_shadow_spill_producer() {
     let asm_src = emitted["asm"].as_str().unwrap();
 
     // Emitted asm law: per register, every POP (f6 rX, r1) must be preceded
-    // by an outstanding SAVE (f6 rX, r0) (slot = int(r7)+X; POP of an
-    // unwritten slot writes nothing = value lost).
+    // by an outstanding SAVE (f6 rX, r0) (per-register LIFO stack, no base
+    // register; POP of an exhausted stack writes nothing = value lost).
     let mut pending: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut saves = 0usize;
