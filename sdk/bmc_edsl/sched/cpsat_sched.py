@@ -268,7 +268,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
         )
         for d in raw.get("deps", ())
     ]
-    return BlockProblem(
+    prob = BlockProblem(
         name=raw["name"],
         num_values=int(raw["num_values"]),
         insts=insts,
@@ -280,6 +280,228 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
         stock_cycles=raw.get("stock_cycles"),
         fill_delay_slots=bool(raw.get("fill_delay_slots", False)),
     )
+    # Fail fast on broken f6 shadow windows (self-consuming op, predicated
+    # window node): see `match_shadow_pairs`.
+    match_shadow_pairs(prob)
+    return prob
+
+
+# =============================================================================
+# 2b. f6 Hardware Shadow Stack: Per-Register LIFO Law (law 25, probes v25-v28)
+# =============================================================================
+
+# [measured] Nesting depth >= 3 per register (`D3 >= 3`, probe_f6_arch27);
+# cap at 3 until a depth-4 stack is probed on silicon.
+MAX_F6_DEPTH = 3
+
+
+class ShadowPairingError(ValueError):
+    """Producer bug: an `f6` PUSH/POP does not form a strict 1:1 shadow-token pair."""
+
+
+@dataclass(frozen=True)
+class ShadowPair:
+    """One SAVE..POP hardware window: PUSH node, POP node, and token value."""
+    push_idx: int
+    pop_idx: int
+    token: int
+
+
+def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
+    """
+    Pair this block's `f6` nodes into per-register LIFO stack windows: a window
+    is a token value PRODUCED by one `f6` node (PUSH, Y=0) and CONSUMED by
+    exactly one other `f6` node (POP, Y=1). Enforced where a strict window
+    exists (relink-1 lesson: a broken window is a producer bug, never
+    something the scheduler papers over):
+      * a window's PUSH and POP must be distinct nodes (self-consuming f6 op
+        = producer bug -> explicit error);
+      * predicated (`cond`) window nodes are rejected: cpsat_sched has no
+        measured law for them, and an asymmetric PUSH-skipped/POP-executed
+        window drains the hardware stack out of order;
+      * window nodes must carry a single candidate (the fixed B-unit encoding).
+    Pass-through (NOT windows, no stack law):
+      * `f6` ops whose output feeds only ordinary ops - the stock corpus
+        encoding family (law 25's 200-word f6 census is the h-advance/WS-A
+        class), which lifted stock programs legitimately contain;
+      * slots read by SEVERAL f6 ops - the export schema cannot tell the POP
+        (Y=1, drains) from PEEK/SWAP (Y=2, reads without draining) consumers
+        (both are `f6` rmw (tok, out)), and Y=2 is out of scope for this law
+        (the law25 save+pop+peek pin relies on these passing through).
+    The register tie `reg(p_i) == reg(q_i)` is structural, not scheduled: the
+    f6 candidates' `rmw_pairs` chain `reg(v@PUSH) == reg(token) == reg(dst@POP)`
+    via the rmw binding `model.Add(reg_var[out_v] == reg_var[in_v])` (section D
+    below) and the `_linear_scan_regalloc` rmw union-find, so both endpoints of
+    a window share ONE register variable = the physical stack slot (law 25:
+    slot = register number, no base register, law 30 P1a/P1h).
+    """
+    f6_idx = [i for i, inst in enumerate(prob.insts)
+              if any(c.mnemonic == "f6" for c in inst.candidates)]
+    if not f6_idx:
+        return []
+    producers: dict[int, int] = {}
+    for i in f6_idx:
+        for v in prob.insts[i].outputs:
+            producers[v] = i
+    consumers: dict[int, list[int]] = defaultdict(list)
+    for i in f6_idx:
+        for v in prob.insts[i].inputs:
+            if v in producers:
+                consumers[v].append(i)
+    pairs: list[ShadowPair] = []
+    for tok in sorted(producers):
+        f6_cons = sorted(set(consumers.get(tok, ())))
+        if not f6_cons:
+            # Plain (non-window) f6 op: its output feeds ordinary ops. This is
+            # the stock corpus encoding family (law 25's 200-word census is
+            # the h-advance/WS-A class) and lifted stock programs legitimately
+            # contain these. They are NOT shadow windows: scheduled verbatim
+            # as ordinary B-unit ops, with the LIFO law not applicable.
+            continue
+        push_i = producers[tok]
+        if len(f6_cons) > 1:
+            # One slot, several readers: the export schema cannot distinguish
+            # the POP (Y=1, drains) from PEEK/SWAP (Y=2, reads without
+            # draining) consumers (both are `f6` rmw (tok, out)), and Y=2 is
+            # explicitly out of scope for the LIFO law. Such multi-reader slots
+            # pass through unconstrained (the law25 save+pop+peek pin relies
+            # on this); only strict 1:1 PUSH..POP windows get the stack law.
+            continue
+        pop_i = f6_cons[0]
+        if pop_i == push_i:
+            raise ShadowPairingError(
+                f"block {prob.name}: f6 inst {prob.insts[push_i].inst_id} "
+                f"consumes its own token {tok}"
+            )
+        pairs.append(ShadowPair(push_idx=push_i, pop_idx=pop_i, token=tok))
+    for p in pairs:
+        for role, idx in (("PUSH", p.push_idx), ("POP", p.pop_idx)):
+            inst = prob.insts[idx]
+            if inst.cond_cc is not None:
+                raise ShadowPairingError(
+                    f"block {prob.name}: predicated f6 {role} inst_id={inst.inst_id} "
+                    f"(cond_cc={inst.cond_cc}): asymmetric predication drains/refills "
+                    f"the per-register hardware stack out of order; no measured law"
+                )
+            if len(inst.candidates) != 1:
+                raise ShadowPairingError(
+                    f"block {prob.name}: f6 {role} inst_id={inst.inst_id} has "
+                    f"{len(inst.candidates)} candidates; f6 must be one fixed B-unit encoding"
+                )
+    pairs.sort(key=lambda p: p.push_idx)
+    return pairs
+
+
+def _shadow_schedule_violation(
+    prob: BlockProblem,
+    bundles_out: list[dict[str, Any]],
+    solved_regs: dict[int, int],
+) -> str | None:
+    """
+    Check a BUILT schedule against the per-register f6 LIFO law (the CP-SAT
+    model constrains it natively; this post-check covers every non-CP-SAT
+    producer: Tier-2 list schedule, in-order fallback, and the `mode=list`
+    path, so no fallback can emit a schedule that drops the law).
+    Returns a violation message, or None when the schedule honours the law.
+    """
+    pairs = match_shadow_pairs(prob)
+    if len(pairs) <= 1:
+        return None
+    cyc: dict[int, int] = {}
+    for b in bundles_out:
+        for o in b["ops"]:
+            cyc[o["inst_id"]] = b["cycle"]
+    by_reg: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
+    for p in pairs:
+        tp = cyc.get(prob.insts[p.push_idx].inst_id)
+        tq = cyc.get(prob.insts[p.pop_idx].inst_id)
+        if tp is None or tq is None:
+            return f"f6 pair token {p.token}: PUSH or POP not scheduled"
+        if tq < tp:
+            return f"f6 pair token {p.token}: POP at cycle {tq} before PUSH at {tp}"
+        by_reg[solved_regs[p.token]].append((tp, tq, p.token))
+    for reg, ivals in sorted(by_reg.items()):
+        for a in range(len(ivals)):
+            for b in range(a + 1, len(ivals)):
+                (pa, qa, ta), (pb, qb, tb) = ivals[a], ivals[b]
+                laminar = qa < pb or qb < pa or (pa < pb and qb < qa) or (pb < pa and qa < qb)
+                if not laminar:
+                    return (
+                        f"f6 LIFO law: register {reg} windows {ta}/[{pa},{qa}] and "
+                        f"{tb}/[{pb},{qb}] cross or share an endpoint cycle"
+                    )
+        for pa, qa, ta in ivals:
+            depth = sum(1 for pb, qb, _tb in ivals if pb < pa and qa < qb)
+            if depth > MAX_F6_DEPTH - 1:
+                return (
+                    f"f6 LIFO law: register {reg} window {ta} nested {depth} deep "
+                    f"> MAX_F6_DEPTH-1 = {MAX_F6_DEPTH - 1}"
+                )
+    return None
+
+
+def _add_shadow_lifo_constraints(
+    model: cp_model.CpModel,
+    prob: BlockProblem,
+    cycle: list[cp_model.IntVar],
+    reg_var: dict[int, cp_model.IntVar],
+) -> None:
+    """
+    Per-register f6 shadow-stack law in the CP-SAT model (zero overhead for
+    <= 1 window): for every pair of windows i, j, with t[] bundle cycles and
+    r[] = reg(token) (the physical slot, tied to both endpoints via rmw),
+    EXACTLY ONE legal LIFO arrangement holds iff r[i] == r[j]:
+      i_before_j: t[q_i] + 1 <= t[p_j]                (strict serial)
+      j_before_i: t[q_j] + 1 <= t[p_i]
+      j_in_i:     t[p_i] + 1 <= t[p_j] and t[q_j] + 1 <= t[q_i]   (nesting)
+      i_in_j:     t[p_j] + 1 <= t[p_i] and t[q_i] + 1 <= t[q_j]
+    The strict `+ 1` forbids coincident endpoints on one register (same-cycle
+    PUSH/PUSH, POP/POP, POP/PUSH: an in-bundle POP of a slot PUSHed in the
+    same bundle is the measured empty-slot no-write; same-cycle stack ops on
+    one slot have no measured ordering law). The mode-sum EQUALS the
+    same-register reification, so all four modes are forced to 0 whenever
+    r[i] != r[j]: distinct registers are independent stacks (free). Crossing
+    intervals (p_i < p_j < q_i < q_j) satisfy no mode -> infeasible.
+    Depth cap: each window is enclosed by at most MAX_F6_DEPTH - 1 others
+    (nesting modes are 0 across registers, so summing them is register-safe).
+    """
+    pairs = match_shadow_pairs(prob)
+    n = len(pairs)
+    if n <= 1:
+        return
+
+    def reify_le(name: str, lhs, rhs) -> cp_model.IntVar:
+        lit = model.NewBoolVar(name)
+        model.Add(lhs <= rhs).OnlyEnforceIf(lit)
+        model.Add(lhs > rhs).OnlyEnforceIf(lit.Not())
+        return lit
+
+    enclose: list[list[cp_model.IntVar]] = [[] for _ in range(n)]
+    for a in range(n):
+        pa, qa, ta = pairs[a].push_idx, pairs[a].pop_idx, pairs[a].token
+        for b in range(a + 1, n):
+            pb, qb, tb = pairs[b].push_idx, pairs[b].pop_idx, pairs[b].token
+            same = model.NewBoolVar(f"f6same_{a}_{b}")
+            model.Add(reg_var[ta] == reg_var[tb]).OnlyEnforceIf(same)
+            model.Add(reg_var[ta] != reg_var[tb]).OnlyEnforceIf(same.Not())
+            a_before_b = reify_le(f"f6_ab_{a}_{b}", cycle[qa] + 1, cycle[pb])
+            b_before_a = reify_le(f"f6_ba_{a}_{b}", cycle[qb] + 1, cycle[pa])
+            c1 = reify_le(f"f6_bina1_{a}_{b}", cycle[pa] + 1, cycle[pb])
+            c2 = reify_le(f"f6_bina2_{a}_{b}", cycle[qb] + 1, cycle[qa])
+            b_in_a = model.NewBoolVar(f"f6_bina_{a}_{b}")
+            model.AddBoolAnd([c1, c2]).OnlyEnforceIf(b_in_a)
+            model.AddBoolOr([c1.Not(), c2.Not()]).OnlyEnforceIf(b_in_a.Not())
+            d1 = reify_le(f"f6_ainb1_{a}_{b}", cycle[pb] + 1, cycle[pa])
+            d2 = reify_le(f"f6_ainb2_{a}_{b}", cycle[qa] + 1, cycle[qb])
+            a_in_b = model.NewBoolVar(f"f6_ainb_{a}_{b}")
+            model.AddBoolAnd([d1, d2]).OnlyEnforceIf(a_in_b)
+            model.AddBoolOr([d1.Not(), d2.Not()]).OnlyEnforceIf(a_in_b.Not())
+            model.Add(a_before_b + b_before_a + b_in_a + a_in_b == same)
+            enclose[a].append(a_in_b)
+            enclose[b].append(b_in_a)
+    for i in range(n):
+        if enclose[i]:
+            model.Add(sum(enclose[i]) <= MAX_F6_DEPTH - 1)
 
 
 def _cand_is_non_r_mac_c(cand: Candidate) -> bool:
@@ -1417,6 +1639,11 @@ def schedule_block_cpsat(
                 if gate:
                     c.OnlyEnforceIf(gate)
 
+    # --- C2. Per-register f6 shadow-stack LIFO law (law 25 / probes v25-v28):
+    #     pairwise laminar windows + MAX_F6_DEPTH nesting cap, register-tied
+    #     through reg(token) (rmw chain ties PUSH and POP to the same slot).
+    _add_shadow_lifo_constraints(model, prob, cycle, reg_var)
+
     # --- D. Per-Cycle VLIW Class Selection, Exact `cond` C-Units & Slot Packing ---
     num_classes = len(classes)
     class_cap_table: list[tuple[int, int, int, int, int, int, int]] = [(0, 0, 0, 0, 0, 0, 0)]
@@ -2174,6 +2401,18 @@ def schedule_block_rolling(
     # Renumber cycle indices cleanly.
     for idx, b in enumerate(cur_bundles):
         b["cycle"] = idx
+    viol = _shadow_schedule_violation(prob, cur_bundles, cur_regs)
+    if viol:
+        # Window-local CP-SAT cannot see f6 pairs straddling a window
+        # boundary; this full-block law check closes that gap for the merged
+        # rolling schedule.
+        return {
+            "name": prob.name,
+            "status": "INFEASIBLE",
+            "cycles": None,
+            "bundles": [],
+            "f6_lifo_violation": viol,
+        }
     out = {
         "name": prob.name,
         "status": "FEASIBLE",
@@ -2249,6 +2488,18 @@ def _build_schedule_output(
             }
         )
 
+    viol = _shadow_schedule_violation(prob, bundles_out, solved_regs)
+    if viol:
+        # Never emit a schedule that breaks the per-register f6 LIFO law:
+        # fail the solve (all fallbacks route through this builder, so no
+        # list / in-order / rolling fallback can silently drop the law).
+        return {
+            "name": prob.name,
+            "status": "INFEASIBLE",
+            "cycles": None,
+            "bundles": [],
+            "f6_lifo_violation": viol,
+        }
     return {
         "name": prob.name,
         "status": status_name,
