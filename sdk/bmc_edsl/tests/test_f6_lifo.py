@@ -19,7 +19,14 @@ Offline proofs (no device, no cargo):
   candidates carry no f6_y warns once per block and keeps the old shape
   heuristic (byte-stable relinks of pre-2026-12-26 exports).
 * the Tier-2 list-schedule fallback cannot drop the law: an ABAB block scheduled
-  with mode="list" is rejected by the post-schedule law check.
+  with mode="list" is rejected by the post-schedule law check;
+* CARVED rolling windows (allow_boundary_splits=True) tolerate a shadow window
+  wider than the slice: a PUSH whose token is live_out and a POP whose token
+  is live_in pass through; every other mismatch and every full-block solve
+  (default False) keeps the strict rules (2026-12-26 K-sweep regression);
+* a horizon below the RAW critical path returns the graceful INFEASIBLE
+  contract (hard cap) or is raised to the critical path (carved/search-bound
+  caps), never an uncaught Invalid-model exception from NewIntVar(es, ls).
 
     python3 -m unittest discover -s sdk/bmc_edsl/tests -p "test_*.py"
 """
@@ -67,13 +74,14 @@ def _def(iid, v):
     )
 
 
-def _block(insts, deps, pinned=None, name="f6_blk", live_in=()):
+def _block(insts, deps, pinned=None, name="f6_blk", live_in=(), live_out=()):
     return cs.BlockProblem(
         name=name,
         num_values=1000,
         insts=insts,
         deps=deps,
         live_in=list(live_in),
+        live_out=list(live_out),
         pinned_regs=dict(pinned or {}),
     )
 
@@ -327,6 +335,100 @@ class F6PairingInvariantTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(cs.ShadowPairingError):
                 cs.match_shadow_pairs(_block([self_loop], [], name="legacy_self"))
+
+
+class ShadowBoundarySplitTests(unittest.TestCase):
+    """Carved rolling-window slices (2026-12-26 K-sweep regression): a shadow
+    window wider than a rolling window leaves one endpoint OUTSIDE the slice.
+    With allow_boundary_splits=True the split endpoint passes through iff the
+    token is live_out (PUSH side) / live_in (POP side); every other mismatch
+    (PUSH token not live_out, POP fed by an in-slice non-f6 def, >= 2 POPs)
+    still raises, and the full-block default (False) stays strict."""
+
+    def test_carved_push_with_live_out_token_passes(self):
+        insts = [_def(100, 0), _push(200, 0, 7)]
+        prob = _block(insts, [], name="carve_push", live_out=(7,))
+        self.assertEqual(
+            cs.match_shadow_pairs(prob, allow_boundary_splits=True), [])
+
+    def test_carved_pop_with_live_in_token_passes(self):
+        insts = [_pop(300, 7, 2), _def(101, 5)]
+        prob = _block(insts, [], name="carve_pop", live_in=(7,))
+        self.assertEqual(
+            cs.match_shadow_pairs(prob, allow_boundary_splits=True), [])
+
+    def test_carved_push_without_live_out_raises(self):
+        # Token 7 dies inside the slice (no POP, not live_out): producer bug.
+        insts = [_def(100, 0), _push(200, 0, 7), _def(101, 5)]
+        prob = _block(insts, [], name="carve_push_dead")
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob, allow_boundary_splits=True)
+
+    def test_carved_pop_from_inslice_mov_raises(self):
+        # Token 7 has an IN-SLICE non-f6 def: not a boundary split (the
+        # live_in fallback needs NO in-slice owner at all).
+        insts = [_def(100, 7), _pop(300, 7, 2)]
+        prob = _block(insts, [], name="carve_pop_mov", live_in=(7,))
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob, allow_boundary_splits=True)
+
+    def test_full_block_live_out_push_still_raises(self):
+        insts = [_def(100, 0), _push(200, 0, 7)]
+        prob = _block(insts, [], name="full_push", live_out=(7,))
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
+
+    def test_full_block_live_in_pop_still_raises(self):
+        insts = [_pop(300, 7, 2)]
+        prob = _block(insts, [], name="full_pop", live_in=(7,))
+        with self.assertRaises(cs.ShadowPairingError):
+            cs.match_shadow_pairs(prob)
+
+
+class HorizonGuardTests(unittest.TestCase):
+    """es > ls from a horizon below the RAW critical path (sweep s101 shape)
+    must return schedule_block_cpsat's graceful INFEASIBLE contract, never an
+    uncaught OR-Tools Invalid-model exception from NewIntVar(es, ls)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.classes = _classes()
+
+    def _chain(self, name):
+        # mov -> PUSH -> POP -> add -> add: critical path > 1 cycle.
+        return _block(
+        [
+                _def(100, 0),
+                _push(200, 0, 7),
+                _pop(300, 7, 8),
+                cs.InstNode(inst_id=400, inputs=(8,), outputs=(9,),
+                            candidates=(cs.Candidate("add", "B"),)),
+            ],
+            [],
+            name=name,
+            live_out=(9,),
+        )
+
+    def test_tight_horizon_returns_graceful_infeasible(self):
+        # Hard cap (max_cycles = the rolling slot budget, an acceptance
+        # contract): horizon stays below the critical path -> the graceful
+        # INFEASIBLE dict, never an uncaught Invalid-model exception.
+        res = cs.schedule_block_cpsat(
+            self._chain("horizon_tight"), self.classes,
+            time_limit_s=1.0, max_cycles=1)
+        self.assertEqual(res["status"], "INFEASIBLE")
+        self.assertEqual(res["bundles"], [])
+
+    def test_warmstart_below_crit_path_gets_headroom_and_solves(self):
+        # Search-bound cap (compressed warm start, horizon = makespan + 1)
+        # below the RAW critical path: raised to the critical path and
+        # solved cleanly - no exception, no spurious INFEASIBLE.
+        prob = self._chain("horizon_ws")
+        ws = {i.inst_id: 0 for i in prob.insts}
+        res = cs.schedule_block_cpsat(
+            prob, self.classes, time_limit_s=2.0, warm_start=(ws, {}))
+        self.assertIn(res["status"], ("OPTIMAL", "FEASIBLE"))
+        self.assertGreaterEqual(res["cycles"], 4)
 
 
 class F6FallbackLawTests(unittest.TestCase):

@@ -320,7 +320,10 @@ class ShadowPair:
 _LEGACY_F6_WARNED: set[tuple] = set()
 
 
-def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
+def match_shadow_pairs(
+    prob: BlockProblem,
+    allow_boundary_splits: bool = False,
+) -> list[ShadowPair]:
     """
     Pair this block's `f6` nodes into per-register LIFO stack windows using
     the candidate's explicit `f6_y` selector (law 25): a window is a token
@@ -335,6 +338,16 @@ def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
       * Y=1 (POP): its input token must be produced in-block by exactly one
         Y=0 f6 node. A non-f6 producer (e.g. `mov`) or a missing producer
         (cross-block live_in token) raises ShadowPairingError.
+      * `allow_boundary_splits` (rolling-window carves ONLY, 2026-12-26 K-sweep
+        regression: shadow windows span >90 IR insts, rolling windows slice
+        ~11, so a carve legitimately holds one endpoint of a pair): a PUSH
+        with 0 Y=1 consumers passes through iff its token is in
+        `prob.live_out` (the POP lives in a later window), and a POP with no
+        in-slice producer passes through iff its token is in
+        `prob.live_in` (the PUSH lived in an earlier window). Any other
+        mismatch - 0-consumer PUSH token NOT in live_out, >= 2 POP consumers,
+        POP fed by an in-slice non-f6 def - still raises. Full-block parses
+        keep the strict default (unpaired PUSH/POP = producer bug).
       * Y=2 (SWAP): EXCLUDED from the Y=1 consumer counts, so the law25
         SAVE+POP+SWAP shape (one Y=0, one Y=1, one Y=2 on one token) forms a
         valid window. SWAP mutates BOTH rD and top-of-stack (not a pure
@@ -453,6 +466,11 @@ def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
             src = producers.get(tok)
             if src is None:
                 owner = def_map.get(tok)
+                if (allow_boundary_splits and owner is None
+                        and tok in prob.live_in):
+                    # Boundary split: the PUSH lives in an earlier rolling
+                    # window; the token arrives as live_in. Pass through.
+                    continue
                 detail = (f"produced by non-f6 inst_id={prob.insts[owner].inst_id}"
                           if owner is not None else "no in-block producer (live_in?)")
                 raise ShadowPairingError(
@@ -474,6 +492,10 @@ def match_shadow_pairs(prob: BlockProblem) -> list[ShadowPair]:
         for tok in prob.insts[i].outputs:
             pops = sorted({j for j in consumers.get(tok, ()) if is_role(j, 1)})
             if not pops:
+                if allow_boundary_splits and tok in prob.live_out:
+                    # Boundary split: the POP lives in a later rolling window;
+                    # the token leaves the slice as live_out. Pass through.
+                    continue
                 raise ShadowPairingError(
                     f"block {prob.name}: f6 PUSH inst_id={prob.insts[i].inst_id} "
                     f"token {tok} has NO Y=1 POP consumer: an unpaired PUSH drains "
@@ -500,6 +522,7 @@ def _shadow_schedule_violation(
     prob: BlockProblem,
     bundles_out: list[dict[str, Any]],
     solved_regs: dict[int, int],
+    allow_boundary_splits: bool = False,
 ) -> str | None:
     """
     Check a BUILT schedule against the per-register f6 LIFO law (the CP-SAT
@@ -508,7 +531,7 @@ def _shadow_schedule_violation(
     path, so no fallback can emit a schedule that drops the law).
     Returns a violation message, or None when the schedule honours the law.
     """
-    pairs = match_shadow_pairs(prob)
+    pairs = match_shadow_pairs(prob, allow_boundary_splits)
     if len(pairs) <= 1:
         return None
     cyc: dict[int, int] = {}
@@ -549,6 +572,7 @@ def _add_shadow_lifo_constraints(
     prob: BlockProblem,
     cycle: list[cp_model.IntVar],
     reg_var: dict[int, cp_model.IntVar],
+    allow_boundary_splits: bool = False,
 ) -> None:
     """
     Per-register f6 shadow-stack law in the CP-SAT model (zero overhead for
@@ -569,7 +593,7 @@ def _add_shadow_lifo_constraints(
     Depth cap: each window is enclosed by at most MAX_F6_DEPTH - 1 others
     (nesting modes are 0 across registers, so summing them is register-safe).
     """
-    pairs = match_shadow_pairs(prob)
+    pairs = match_shadow_pairs(prob, allow_boundary_splits)
     n = len(pairs)
     if n <= 1:
         return
@@ -1443,6 +1467,7 @@ def schedule_block_cpsat(
     allowed_regs: dict[int, list[int]] | None = None,
     pin_weight: int = 32,
     forbid_mnemonics: frozenset[str] = frozenset(),
+    allow_boundary_splits: bool = False,
 ) -> dict[str, Any]:
     if not HAS_ORTOOLS:
         raise RuntimeError("ortools is not installed; run with --mode list or install ortools")
@@ -1475,6 +1500,28 @@ def schedule_block_cpsat(
             horizon = sum(1 + max(c.latency for c in inst.candidates) for inst in prob.insts)
 
     # Tier 1: ASAP/ALAP window pruning.
+    # Horizon headroom (2026-12-26 K-sweep hardening): the Tier-2 bound
+    # (list-schedule makespan) and the warm-start bound (`makespan + 1`) can
+    # come out BELOW the RAW critical path (shadow PUSH/POP pairs lengthen
+    # it), where ALAP collapses under ASAP (`es[i] > ls[i]`) and
+    # NewIntVar(es, ls) would raise an uncaught Invalid-model exception.
+    # Raise search-bound caps to the critical path; `max_cycles` (the rolling
+    # window's slot budget) and `stock_cycles` (strict_no_regression) are
+    # acceptance contracts and stay hard - a window whose critical path
+    # exceeds its budget is genuinely infeasible, and the es > ls check
+    # below must return the graceful INFEASIBLE contract, never raise.
+    serial_bound = sum(1 + max(c.latency for c in inst.candidates)
+                       for inst in prob.insts)
+    headroom = max_cycles is None and not (
+        strict_no_regression and prob.stock_cycles is not None)
+    if headroom:
+        es_big, _ = compute_asap_alap(prob, max(serial_bound, horizon))
+        # +2: max(es) is the LAST ISSUE cycle; a live-out value written by
+        # that op occupies a register through cycle es+1, and intervals are
+        # half-open [def, horizon) -> horizon must clear es + 2.
+        crit_path = (max(es_big) + 2) if es_big else 1
+        if horizon < crit_path:
+            horizon = crit_path
     es, ls = compute_asap_alap(prob, horizon)
     if any(es[i] > ls[i] for i in range(n_insts)):
         return {"name": prob.name, "status": "INFEASIBLE", "cycles": None, "bundles": []}
@@ -1595,7 +1642,14 @@ def schedule_block_cpsat(
     # STRICTLY scoped to MATCHED Y=0/1 window tokens: a Y=2 (SWAP) or Y=3..f
     # op's in/out values keep full register occupancy (no measured law frees
     # them; SWAP mutates rD, the corpus spellings write rD).
-    shadow_tokens = {p.token for p in match_shadow_pairs(prob)} - live_in_set - live_out_set
+    # Boundary-split pass-throughs cost NO occupancy exemption: a split PUSH
+    # token leaves the slice as live_out and a split POP token arrives as
+    # live_in, and both `- live_in_set - live_out_set` subtractions below
+    # already reserve those values (they keep their pinned/allocated register
+    # across the window boundary; only the fully-contained window tokens,
+    # which share one register via rmw, are exempted).
+    shadow_tokens = {p.token for p in match_shadow_pairs(prob, allow_boundary_splits)} \
+        - live_in_set - live_out_set
 
     for v in active_vals:
         rv = model.NewIntVar(0, NUM_REGS - 1, f"r_{v}")
@@ -1741,7 +1795,7 @@ def schedule_block_cpsat(
     # --- C2. Per-register f6 shadow-stack LIFO law (law 25 / probes v25-v28):
     #     pairwise laminar windows + MAX_F6_DEPTH nesting cap, register-tied
     #     through reg(token) (rmw chain ties PUSH and POP to the same slot).
-    _add_shadow_lifo_constraints(model, prob, cycle, reg_var)
+    _add_shadow_lifo_constraints(model, prob, cycle, reg_var, allow_boundary_splits)
 
     # --- D. Per-Cycle VLIW Class Selection, Exact `cond` C-Units & Slot Packing ---
     num_classes = len(classes)
@@ -2109,7 +2163,8 @@ def schedule_block_cpsat(
         ops_t = [i for i in range(n_insts) if int(solver.Value(cycle[i])) == t]
         bundles_ops.append((cls, blen, ops_t))
 
-    out = _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, status_name)
+    out = _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs,
+                                 status_name, allow_boundary_splits)
     sat, total = _pin_sat_counts(prob, out["bundles"])
     if total:
         out["pin_sat"] = f"{sat}/{total}"
@@ -2413,6 +2468,9 @@ def schedule_block_rolling(
             allowed_regs=win_allowed,
             pin_weight=pin_weight,
             forbid_mnemonics=forbid_mnemonics,
+            # Carved rolling slice: a shadow window wider than the slice
+            # legitimately holds only one endpoint (2026-12-26 K-sweep).
+            allow_boundary_splits=True,
         )
         old_len = win_end - win_start
         if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
@@ -2534,6 +2592,7 @@ def _build_schedule_output(
     chosen_cand: list[int],
     solved_regs: dict[int, int],
     status_name: str,
+    allow_boundary_splits: bool = False,
 ) -> dict[str, Any]:
     bundles_out = []
     total_words = 0
@@ -2587,7 +2646,8 @@ def _build_schedule_output(
             }
         )
 
-    viol = _shadow_schedule_violation(prob, bundles_out, solved_regs)
+    viol = _shadow_schedule_violation(prob, bundles_out, solved_regs,
+                                      allow_boundary_splits)
     if viol:
         # Never emit a schedule that breaks the per-register f6 LIFO law:
         # fail the solve (all fallbacks route through this builder, so no
