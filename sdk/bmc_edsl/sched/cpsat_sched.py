@@ -518,6 +518,33 @@ def match_shadow_pairs(
     return pairs
 
 
+def _f6_window_law_ok(windows: list[tuple[int, int, int]]) -> str | None:
+    """
+    Per-register f6 LIFO law over shadow windows (push_cycle, pop_cycle, token)
+    on ONE physical register: windows pairwise laminar (no ABAB crossing, no
+    shared endpoint cycle - all comparisons strict) and each window enclosed
+    by at most MAX_F6_DEPTH - 1 others. The single predicate shared by
+    `_shadow_schedule_violation` (built-schedule post-check) and
+    `_linear_scan_regalloc` (Tier-2 greedy register assignment); the CP-SAT
+    model enforces the same law natively (`_add_shadow_lifo_constraints`).
+    Returns a violation message, or None when the windows honour the law.
+    """
+    for a in range(len(windows)):
+        for b in range(a + 1, len(windows)):
+            (pa, qa, ta), (pb, qb, tb) = windows[a], windows[b]
+            laminar = qa < pb or qb < pa or (pa < pb and qb < qa) or (pb < pa and qa < qb)
+            if not laminar:
+                return (
+                    f"windows {ta}/[{pa},{qa}] and {tb}/[{pb},{qb}] "
+                    f"cross or share an endpoint cycle"
+                )
+    for pa, qa, ta in windows:
+        depth = sum(1 for pb, qb, _tb in windows if pb < pa and qa < qb)
+        if depth > MAX_F6_DEPTH - 1:
+            return f"window {ta} nested {depth} deep > MAX_F6_DEPTH-1 = {MAX_F6_DEPTH - 1}"
+    return None
+
+
 def _shadow_schedule_violation(
     prob: BlockProblem,
     bundles_out: list[dict[str, Any]],
@@ -548,22 +575,9 @@ def _shadow_schedule_violation(
             return f"f6 pair token {p.token}: POP at cycle {tq} before PUSH at {tp}"
         by_reg[solved_regs[p.token]].append((tp, tq, p.token))
     for reg, ivals in sorted(by_reg.items()):
-        for a in range(len(ivals)):
-            for b in range(a + 1, len(ivals)):
-                (pa, qa, ta), (pb, qb, tb) = ivals[a], ivals[b]
-                laminar = qa < pb or qb < pa or (pa < pb and qb < qa) or (pb < pa and qa < qb)
-                if not laminar:
-                    return (
-                        f"f6 LIFO law: register {reg} windows {ta}/[{pa},{qa}] and "
-                        f"{tb}/[{pb},{qb}] cross or share an endpoint cycle"
-                    )
-        for pa, qa, ta in ivals:
-            depth = sum(1 for pb, qb, _tb in ivals if pb < pa and qa < qb)
-            if depth > MAX_F6_DEPTH - 1:
-                return (
-                    f"f6 LIFO law: register {reg} window {ta} nested {depth} deep "
-                    f"> MAX_F6_DEPTH-1 = {MAX_F6_DEPTH - 1}"
-                )
+        msg = _f6_window_law_ok(ivals)
+        if msg:
+            return f"f6 LIFO law: register {reg} {msg}"
     return None
 
 
@@ -1032,6 +1046,9 @@ def _inorder_schedule_block(
     """
     n = len(prob.insts)
 
+    # Ladder-failure tally for the INFEASIBLE `reason` below.
+    pack_fail = {"law": 0, "regalloc": 0}
+
     def _pack_pass(max_bundle_ops: int, lookahead: int, reg_budget: int = 8) -> dict[str, Any] | None:
         sched_cycle: list[int] = [-1] * n
         bundles_ops: list[tuple[CertifiedClass, int, list[int]]] = []
@@ -1209,6 +1226,7 @@ def _inorder_schedule_block(
             # (silicon reads PRE-BUNDLE registers; see compute_asap_alap note).
 
             if cur_cls is None:
+                pack_fail["law"] += 1
                 return None
             live_vals = sim_live
             rem_uses = sim_rem
@@ -1222,6 +1240,7 @@ def _inorder_schedule_block(
 
         solved_regs = _linear_scan_regalloc(prob, chosen_cand, sched_cycle, len(bundles_ops))
         if solved_regs is None:
+            pack_fail["regalloc"] += 1
             return None
         return _build_schedule_output(prob, bundles_ops, chosen_cand, solved_regs, "FEASIBLE")
 
@@ -1247,7 +1266,17 @@ def _inorder_schedule_block(
         res = _pack_pass(cap, la, bud)
         if res is not None:
             return res
-    return {"name": prob.name, "status": "INFEASIBLE", "cycles": None, "bundles": []}
+    return {
+        "name": prob.name,
+        "status": "INFEASIBLE",
+        "cycles": None,
+        "bundles": [],
+        "reason": (
+            "in-order packing ladder exhausted: "
+            f"{pack_fail['regalloc']} register-allocation failures, "
+            f"{pack_fail['law']} bundle-class/law non-fits"
+        ),
+    }
 
 
 def _linear_scan_regalloc(
@@ -1340,7 +1369,27 @@ def _linear_scan_regalloc(
     for v in active_vals:
         groups[_find(v)].append(v)
 
+    # f6 shadow-window live-range holes (mirrors the CP-SAT model, which
+    # exempts `shadow_tokens` from register occupancy): a matched Y=0/1 pair
+    # binds src, token and dst to ONE register rD (union-find above, law 25),
+    # but the hardware slot frees rD strictly inside the window - silicon
+    # reads PRE-bundle registers, so an unrelated value may borrow rD from
+    # bundle t(PUSH) (src's interval ends half-open at t(PUSH)) until t(POP)
+    # (POP writes rD in bundle t(POP), visible at t(POP)+1, so dst's interval
+    # occupies [t(POP), ...)). Occupancy for such a group is the set of
+    # merged disjoint segments of its member intervals OMITTING the exempt
+    # token interval; a token that is live_in/live_out across the slice keeps
+    # full occupancy (same `- live_in_set - live_out_set` as CP-SAT).
+    pairs = match_shadow_pairs(prob)
+    exempt_tokens = {p.token for p in pairs} - live_in_set - live_out_set
+    tok_window = {
+        p.token: (sched_cycle[p.push_idx], sched_cycle[p.pop_idx], p.token)
+        for p in pairs
+    }
+
     group_span: dict[int, tuple[int, int]] = {}
+    group_segments: dict[int, list[tuple[int, int]]] = {}
+    group_windows: dict[int, list[tuple[int, int, int]]] = {}
     group_allowed: dict[int, set[int]] = {}
     group_pin: dict[int, int] = {}
     forbidden_set = set(prob.forbidden_regs)
@@ -1348,6 +1397,14 @@ def _linear_scan_regalloc(
         s = min(intervals[v][0] for v in members)
         e = max(intervals[v][1] for v in members)
         group_span[root] = (s, e)
+        segs: list[tuple[int, int]] = []
+        for s_v, e_v in sorted(intervals[v] for v in members if v not in exempt_tokens):
+            if segs and s_v <= segs[-1][1]:
+                segs[-1] = (segs[-1][0], max(segs[-1][1], e_v))
+            else:
+                segs.append((s_v, e_v))
+        group_segments[root] = segs
+        group_windows[root] = [tok_window[v] for v in members if v in tok_window]
         allowed_set = set(range(NUM_REGS))
         if forbidden_set and any(v not in live_in_set for v in members):
             allowed_set -= forbidden_set
@@ -1368,6 +1425,7 @@ def _linear_scan_regalloc(
 
     reg_of: dict[int, int] = {}
     reg_intervals: list[list[tuple[int, int]]] = [[] for _ in range(NUM_REGS)]
+    reg_windows: list[list[tuple[int, int, int]]] = [[] for _ in range(NUM_REGS)]
 
     # Seed callee clobber intervals `[c, c + 1)` on clobbered registers not written as call outputs.
     for i, inst in enumerate(prob.insts):
@@ -1385,8 +1443,15 @@ def _linear_scan_regalloc(
             if 0 <= r < NUM_REGS and r not in out_fixed:
                 reg_intervals[r].append((c, c + 1))
 
-    def overlaps(r: int, s: int, e: int) -> bool:
-        return any(not (e <= os or oe <= s) for os, oe in reg_intervals[r])
+    def seg_conflict(r: int, segs: list[tuple[int, int]]) -> bool:
+        # Half-open overlap between ANY candidate segment and ANY interval
+        # already on r (no single-span `end <= start` expiry: a shadow group's
+        # occupancy is disjoint segments and the borrower lives in its hole).
+        return any(
+            not (e <= os_ or oe <= s)
+            for s, e in segs
+            for os_, oe in reg_intervals[r]
+        )
 
     # Assign pinned and single-register-constrained (`fixed_regs`) groups first, then chronological.
     order = sorted(
@@ -1398,20 +1463,27 @@ def _linear_scan_regalloc(
         ),
     )
     for g in order:
-        s, e = group_span[g]
+        segs = group_segments[g]
+        wins = group_windows[g]
         if g in group_pin:
             r = group_pin[g]
-            if overlaps(r, s, e):
+            if seg_conflict(r, segs) or _f6_window_law_ok(reg_windows[r] + wins):
                 return None
             chosen = r
         else:
             allowed = sorted(group_allowed[g])
-            chosen = next((r for r in allowed if not overlaps(r, s, e)), None)
+            chosen = next(
+                (r for r in allowed
+                 if not seg_conflict(r, segs)
+                 and _f6_window_law_ok(reg_windows[r] + wins) is None),
+                None,
+            )
             if chosen is None:
                 return None
         for v in groups[g]:
             reg_of[v] = chosen
-        reg_intervals[chosen].append((s, e))
+        reg_intervals[chosen].extend(segs)
+        reg_windows[chosen].extend(wins)
 
     return reg_of
 

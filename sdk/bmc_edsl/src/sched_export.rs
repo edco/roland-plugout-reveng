@@ -3305,8 +3305,29 @@ fn measure_block_pressure(
     if n == 0 {
         return (live_in.len().max(live_out.len()), 0, live_in.clone());
     }
+    // f6 shadow tokens are STACK-resident, not r0..r7 residents: the PUSH
+    // writes the value into the shadow slot addressed by the register
+    // NUMBER (law 25, no base register law 30 P1a/P1h), the POP restores
+    // into a real register. Counting a live token in `peak_live` charges
+    // the 8-register budget twice (victim in RAM + token on the stack) and
+    // makes the pressure loop diverge once overlapping windows are allowed
+    // (2026-12-26 DSP_SHADOW_SPILL_MAX sweep: peak = 3 + K, K >= 6 panicked
+    // RegisterPressureExceeded). Exclude ShadowSave results from the count
+    // (same set the victim selector immunizes); a shadow spill then strictly
+    // lowers counted pressure by 1 at the peak.
+    let mut shadow_tokens: BTreeSet<u32> = BTreeSet::new();
+    for it in &blk.insts {
+        if matches!(it.op, Op::ShadowSave { .. }) {
+            if let Some(r) = it.results.first() {
+                shadow_tokens.insert(r.0);
+            }
+        }
+    }
     // Backward liveness pass over `blk.insts`.
     let mut live = live_out.clone();
+    for t in &shadow_tokens {
+        live.remove(t);
+    }
     let mut peak = live.len();
     let mut peak_pos = n - 1;
     let mut peak_set = live.clone();
@@ -3316,7 +3337,9 @@ fn measure_block_pressure(
         // Peak across output writeback (multi-result SFU/Newton ops occupy all outputs simultaneously).
         let mut at_out = live.clone();
         for &r in &inst.results {
-            at_out.insert(r.0);
+            if !shadow_tokens.contains(&r.0) {
+                at_out.insert(r.0);
+            }
         }
         if at_out.len() > peak {
             peak = at_out.len();
@@ -3327,7 +3350,9 @@ fn measure_block_pressure(
             live.remove(&r.0);
         }
         for v in inst_reads(inst) {
-            live.insert(v);
+            if !shadow_tokens.contains(&v) {
+                live.insert(v);
+            }
         }
         if live.len() > peak {
             peak = live.len();

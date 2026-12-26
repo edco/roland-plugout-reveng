@@ -26,7 +26,15 @@ Offline proofs (no device, no cargo):
   (default False) keeps the strict rules (2026-12-26 K-sweep regression);
 * a horizon below the RAW critical path returns the graceful INFEASIBLE
   contract (hard cap) or is raised to the critical path (carved/search-bound
-  caps), never an uncaught Invalid-model exception from NewIntVar(es, ls).
+  caps), never an uncaught Invalid-model exception from NewIntVar(es, ls);
+* the Tier-2 `_linear_scan_regalloc` honours the same law as the CP-SAT
+  model: matched Y=0/1 windows FREE the slot register rD inside
+  [t(PUSH), t(POP)) (disjoint-segment occupancy, token interval omitted,
+  src/tok/dst keep one register via RMW union-find) so unrelated values can
+  borrow rD mid-window, while windows per register must pass the shared
+  laminar + MAX_F6_DEPTH predicate (`_f6_window_law_ok`) - depth-4 and
+  ABAB-crossing on one register are rejected, non-stack f6 (Y=3+) gets
+  no hole.
 
     python3 -m unittest discover -s sdk/bmc_edsl/tests -p "test_*.py"
 """
@@ -445,6 +453,154 @@ class F6FallbackLawTests(unittest.TestCase):
     def test_list_mode_accepts_cross_register(self):
         res = cs.list_schedule_block(_crossing_block({1: 3, 11: 4}), self.classes)
         self.assertIn(res["status"], ("OPTIMAL", "FEASIBLE"))
+
+
+def _push_fix(iid, src, tok, reg):
+    """PUSH whose token group is pinned to one register via `fixed_regs`."""
+    return cs.InstNode(
+        inst_id=iid, inputs=(src,), outputs=(tok,),
+        candidates=(cs.Candidate("f6", "B", rmw_pairs=((src, tok),), f6_y=0,
+                                 fixed_regs=((tok, (reg,)),)),),
+    )
+
+
+def _pop_fix(iid, tok, dst, reg):
+    return cs.InstNode(
+        inst_id=iid, inputs=(tok,), outputs=(dst,),
+        candidates=(cs.Candidate("f6", "B", rmw_pairs=((tok, dst),), f6_y=1,
+                                 fixed_regs=((tok, (reg,)),)),),
+    )
+
+
+def _use(iid, v, out):
+    return cs.InstNode(
+        inst_id=iid, inputs=(v,), outputs=(out,),
+        candidates=(cs.Candidate("add", "B"),),
+    )
+
+
+def _alloc(prob, cycles, total):
+    return cs._linear_scan_regalloc(prob, [0] * len(prob.insts), cycles, total)
+
+
+def _bundles(prob, cycles):
+    by_cycle: dict[int, list[int]] = {}
+    for i, t in enumerate(cycles):
+        by_cycle.setdefault(t, []).append(prob.insts[i].inst_id)
+    return [{"cycle": t, "ops": [{"inst_id": iid} for iid in iids]}
+            for t, iids in sorted(by_cycle.items())]
+
+
+class RegallocHoleTests(unittest.TestCase):
+    """`_linear_scan_regalloc` shadow-window live-range holes + per-register
+    laminar/depth-3 checks (mirrors the CP-SAT `shadow_tokens` occupancy
+    exemption): register identity (law 25) is kept via the RMW union-find,
+    but the token interval [t(PUSH), t(POP)) is omitted from occupancy, and
+    windows on one register must satisfy `_f6_window_law_ok`."""
+
+    def test_hole_reuse_9_simultaneous_8_registers(self):
+        # 7 live_in ([-1,9)) + pair group (segs [0,1),[8,9), window (1,8)) +
+        # borrower live only inside the hole ([1,5)): 9 simultaneous values
+        # allocate into 8 registers, with the borrower lending rD.
+        insts = [
+            _def(1000, 20), _push(1001, 20, 21), _def(1002, 25),
+            _pop(1003, 21, 22), _use(1004, 25, 26), _use(1005, 22, 27),
+            cs.InstNode(inst_id=1006, inputs=tuple(range(100, 107)),
+                        outputs=(30,), candidates=(cs.Candidate("add", "B"),)),
+        ]
+        cycles = [0, 1, 1, 8, 5, 9, 9]
+        prob = _block(insts, [], live_in=tuple(range(100, 107)), live_out=(27,))
+        reg_of = _alloc(prob, cycles, 10)
+        self.assertIsNotNone(reg_of)
+        rD = reg_of[20]
+        self.assertEqual(reg_of[21], rD)   # token keeps rD (law 25)
+        self.assertEqual(reg_of[22], rD)   # POP dst keeps rD
+        self.assertEqual(reg_of[25], rD)   # borrower lives in the hole
+        self.assertEqual(len({reg_of[v] for v in range(100, 107)} | {rD}), 8)
+        self.assertIsNone(
+            cs._shadow_schedule_violation(prob, _bundles(prob, cycles), reg_of))
+
+    def _nested(self, n):
+        # n strictly nested pairs pinned to register 0: pair k PUSHes at
+        # 1+k and POPs at 2n-k (strict nesting); src def'd just before the
+        # PUSH, dst used just after the POP.
+        insts, cycles = [], []
+        for k in range(n):
+            src, tok, dst = 10 * k, 10 * k + 1, 10 * k + 2
+            insts.append(_def(100 + k, src)); cycles.append(0 if k == 0 else 1 + k)
+            insts.append(_push_fix(200 + k, src, tok, 0)); cycles.append(1 + k)
+            insts.append(_pop_fix(300 + k, tok, dst, 0)); cycles.append(2 * n - k)
+            insts.append(_use(400 + k, dst, 500 + k)); cycles.append(2 * n - k + 1)
+        return _block(insts, []), cycles, 2 * n + 2
+
+    def test_same_register_nesting_depth_2_and_3(self):
+        for n in (2, 3):
+            prob, cycles, total = self._nested(n)
+            reg_of = _alloc(prob, cycles, total)
+            self.assertIsNotNone(reg_of, f"depth {n} must allocate")
+            for k in range(n):
+                self.assertEqual(reg_of[10 * k + 2], 0, f"pair {k} on r0")
+            self.assertIsNone(
+                cs._shadow_schedule_violation(prob, _bundles(prob, cycles), reg_of))
+
+    def test_same_register_depth_4_fails(self):
+        prob, cycles, total = self._nested(4)
+        self.assertIsNone(_alloc(prob, cycles, total))
+
+    def _crossing_pair(self, fix=None):
+        insts = [
+            _def(100, 10), _push_fix(200, 10, 11, fix) if fix is not None
+            else _push(200, 10, 11),
+            _pop_fix(300, 11, 12, fix) if fix is not None else _pop(300, 11, 12),
+            _use(400, 12, 13),
+            _def(110, 20), _push_fix(210, 20, 21, fix) if fix is not None
+            else _push(210, 20, 21),
+            _pop_fix(310, 21, 22, fix) if fix is not None else _pop(310, 21, 22),
+            _use(410, 22, 23),
+        ]
+        cycles = [1, 2, 8, 9, 3, 4, 10, 11]  # windows (2,8) x (4,10): ABAB
+        return _block(insts, []), cycles, 12
+
+    def test_crossing_same_register_fails(self):
+        prob, cycles, total = self._crossing_pair(fix=0)
+        self.assertIsNone(_alloc(prob, cycles, total))
+
+    def test_crossing_splits_across_registers(self):
+        prob, cycles, total = self._crossing_pair()
+        reg_of = _alloc(prob, cycles, total)
+        self.assertIsNotNone(reg_of)
+        self.assertNotEqual(reg_of[11], reg_of[21])
+        self.assertIsNone(
+            cs._shadow_schedule_violation(prob, _bundles(prob, cycles), reg_of))
+
+    def test_nonstack_f6_gets_no_hole(self):
+        # Y=3 opaque f6 over the same (5,8) span as a matched pair: 8
+        # borrowers live fully in [5,8) saturate r0..r7, so the Y=3 group
+        # (convex hull [2,9)) has no register - only a matched Y=0/1 pair
+        # gets the token-interval hole.
+        def mk(pair):
+            if pair:
+                core = [_push(101, 100, 120), _pop(102, 120, 121),
+                        _use(103, 121, 122)]
+                cyc = [5, 7, 8]
+            else:
+                core = [cs.InstNode(
+                    inst_id=101, inputs=(100,), outputs=(120,),
+                    candidates=(cs.Candidate("f6", "B",
+                                             rmw_pairs=((100, 120),), f6_y=3),)),
+                    _use(103, 120, 122)]
+                cyc = [5, 9]
+            for b in range(8):
+                core.append(_def(200 + b, 200 + b))
+                core.append(_use(300 + b, 200 + b, 300 + b))
+            insts = [_def(100, 100)] + core
+            cycles = [2] + cyc + [5] * 8 + [6] * 8
+            return _block(insts, []), cycles
+        prob, cycles = mk(True)
+        reg_of = _alloc(prob, cycles, 10)
+        self.assertIsNotNone(reg_of)   # matched pair: hole present
+        prob3, cycles3 = mk(False)
+        self.assertIsNone(_alloc(prob3, cycles3, 10))
 
 
 if __name__ == "__main__":

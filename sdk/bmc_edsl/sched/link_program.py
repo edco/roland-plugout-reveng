@@ -158,7 +158,12 @@ def _compile_kernel_bundle(
     )
     for raw_blk, sb in zip(patched["blocks"], sched_blocks):
         if raw_blk.get("insts") and sb.get("status") == "INFEASIBLE":
-            raise RuntimeError(f"scheduler returned INFEASIBLE for block {raw_blk['name']!r}")
+            diag = {k: v for k, v in sb.items()
+                    if k not in ("status", "name", "bundles", "cycles")}
+            raise RuntimeError(
+                f"scheduler returned INFEASIBLE for block {raw_blk['name']!r}"
+                + (f": {diag}" if diag else "")
+            )
     inst_meta = {int(k): v for k, v in patched["inst_meta"].items()}
     flag_src_by_dst = {
         int(d["dst_inst"]): int(d["src_inst"])
