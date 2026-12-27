@@ -39,7 +39,12 @@ def fmt_hreg_imm(raw_u32: int, width_bits: int, at_byte: int, table: Any) -> str
     return f"#{val!r}@{at_byte}:{width_bits}"
 
 
-DELAY_SLOT_MNEMS = frozenset(("jmp", "call", "call_if_else", "jmp_abs", "ret"))
+# DSP5 chan-4 silicon law (2026-12-27): `call` and `call_if_else` have NO
+# pre-call delay slot — the bundle at PC+1 executes after the callee returns
+# (O1: callee reads pre-delay r2=4; O2: PC+1 store sees callee-written r2=99;
+# O3/O4: PC+1 store overwrites callee store). Only `jmp`/`jmp_abs`/`ret` keep
+# a synthesized delay-slot NOP.
+DELAY_SLOT_MNEMS = frozenset(("jmp", "jmp_abs", "ret"))
 
 
 def pack_bundle_slots(
@@ -96,7 +101,7 @@ def pack_bundle_slots(
             f".class {bundle['class_hex']}\n"
             f"call 0x{addr_f:04x}@0 | call 0x{addr_t:04x}@1 | cond {cc}, {st_idx}, {sf_idx}"
         )
-        return line, [], call_sites, True
+        return line, [], call_sites, False
 
     n_mac = sum(1 for o in ops if o["unit"] == "M")
 
