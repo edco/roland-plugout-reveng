@@ -150,7 +150,7 @@
           0
         ],
         "_word": 0,
-        "$doc": "bits 2-0 = register; bit 3 is not a negation (measured 2026-10-20, DISCREPANCIES D3): for a register it is a free bit, restored with .free. Immediate modes use bits 3-0 as the byte."
+        "$doc": "bits 2-0 = register; bit 3 is not a negation (measured 2026-10-20, DISCREPANCIES D3). Inert at op1 = 2 (the certified mac_p1 corpus emits bit 3 clear; stock sets it). At op1 in {6, 7}, op2 = 0, coefreg = 0, modeY = 0 bit 3 GATES THE REGISTER-Y PRODUCT: Y = 8 + reg computes rD <- +-rX*r(Y&7) + W + Z, Y < 8 computes the product-less adder +-rX + W + Z (live DSP5 chan 4 probe 2026-12-27, /tmp/opencode/mac_y_probe/probe_y3.py: 0x7c42 -> 26.0 vs 0x7c4a -> 32.0; 0x7e42 -> 22.0 vs 0x7e4a -> 16.0; C field inert, C=r0=1.0 == C=r0=3.0; a 0x478 MMTTTNNRR pair of Y[3]=1 ops co-issues clean: r7=32.0, r6=16.0). Stock's convention is Y = 8 + reg: all 196 seg-42 mac_p1p2c0/wp2c0 words (Y nibbles {9, 11, 15}) and all 840 modeY = 0 mac decodes carry bit 3 SET. Immediate modes use bits 3-0 as the byte."
       },
       "Z": {
         "msb": 15,
@@ -8438,7 +8438,10 @@
             "op1": 6,
             "op2": 0,
             "coefreg": 0,
-            "modeY": 0
+            "modeY": 0,
+            "Y": {
+              "lt": 8
+            }
           },
           "fields": {
             "D": "D",
@@ -8481,6 +8484,72 @@
               "tool": "mc-1r1/tools/probe_mac_pair.py",
               "date": "2026-12-23",
               "tag": "2026-12-23 probe_mac_pair: binding rD=rX+W+Z bit-exact on generic sentinels; PAIR co-issue OK (classes 0x080 and 0x478 MMTTTNNRR with 3 transfers; both ops exact); triple impossible (no MMM class: 2-M-slot layout cap = P6 budget). Companion mac_p1p2 (coefreg=1) MEASURED as rX*Y + W + rC*Z (2 products): pair over-budget DROPS BOTH OPS (bundle kill)"
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tool": "probe_y3 2026-12-27 (DSP5 chan 4, /tmp/opencode/mac_y_probe/probe_y3.py)",
+              "tag": "selector restricted to Y < 8: the product-less reading holds with Y[3] CLEAR (0x7c42 -> 26.0 = X+W+Z); Y[3] SET (Y = 8 + reg) GATES THE PRODUCT (0x7c4a -> 32.0 = X*r(Y&7)+W+Z) - that encoding is the mac_p1p2c0r variant. The 2026-12-23 probe_mac_y_law reg-Y word 0x7c42 carried Y nibble 0x2: bit 3 CLEAR, so it measured THIS law"
+            }
+          ]
+        },
+        {
+          "mnemonic": "mac_p1p2c0r",
+          "status": "measured",
+          "when": {
+            "op1": 6,
+            "op2": 0,
+            "coefreg": 0,
+            "modeY": 0,
+            "Y": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "D": "D",
+            "op1": 6,
+            "X": "X",
+            "modeY": {
+              "free": true,
+              "$doc": "selector-pinned 0: the product gate is Y[3] (bit 3 of the Y nibble), not the immediate mode"
+            },
+            "Y": {
+              "from": "Y",
+              "add": 8,
+              "$doc": "register Y = 8 + reg: bit 3 SET enables the register-Y product (measured 2026-12-27)"
+            },
+            "Z": "Z",
+            "op2": 0,
+            "coefreg": 0,
+            "C": {
+              "free": true,
+              "$doc": "inert: measured identical at C=r0=1.0 and C=r0=3.0 (probe_y3 2026-12-27)"
+            },
+            "modeW": {
+              "operand_mode": "W"
+            },
+            "W": "W"
+          },
+          "shows": [
+            "D",
+            "X",
+            "Y",
+            "Z",
+            "W"
+          ],
+          "result": "rD <- rX*r(Y&7) + W + Z (Y nibble = 8 + reg: bit 3 GATES the register-Y product; C field inert)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tool": "probe_y3 2026-12-27 (DSP5 chan 4, mc-101 session probe /tmp/opencode/mac_y_probe/probe_y3.py)",
+              "tag": "Y[3] product gate: 0x7c42/0x3004 (Y=0x2, X=r1=2, Y&7=r2=4, Z=r3=16, W=r4=8, C=r0=3) -> 26.0 = X+W+Z (product-less, bit 3 CLEAR); 0x7c4a/0x3004 (Y=0xa=8+r2) -> 32.0 = X*4+W+Z (PRODUCT); identical at C=r0=1.0 (C INERT). The 2026-12-23 probe_mac_y_law reg-Y word carried Y nibble 0x2 (bit 3 CLEAR), so its product-ABSENT reading is the mac_p1p2c0 (Y<8) law, not a register-Y y-family law"
+            },
+            {
+              "kind": "corpus",
+              "tag": "stock seg-42: all 196 mac_p1p2c0/wp2c0 words carry Y = 8 + reg (Y nibbles {9, 11, 15}, bit 3 SET 196/196; every modeY=0 mac decode in seg42 (840) sets bit 3), i.e. stock's damping-tail folds are 1-unit with-product macs"
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "0x478 MMTTTNNRR pair co-issue of two Y[3]=1 ops (0x7c4a + 0x7e4a) clean: r7=32.0, r6=16.0, no bundle kill (2026-12-27)"
             }
           ]
         },
@@ -8767,7 +8836,10 @@
             "op1": 7,
             "op2": 0,
             "coefreg": 0,
-            "modeY": 0
+            "modeY": 0,
+            "Y": {
+              "lt": 8
+            }
           },
           "fields": {
             "D": "D",
@@ -8804,6 +8876,72 @@
             {
               "kind": "measured",
               "tag": "measured 2026-10-20 (re/review_probes.py): bit 9 clear, op2 = 0: op1 6/7 no products, op1 4 keeps the products"
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tool": "probe_y3 2026-12-27 (DSP5 chan 4, /tmp/opencode/mac_y_probe/probe_y3.py)",
+              "tag": "selector restricted to Y < 8: the product-less reading holds with Y[3] CLEAR (0x7e42 -> 22.0 = -X+W+Z); Y[3] SET (Y = 8 + reg) GATES THE PRODUCT (0x7e4a -> 16.0 = -X*r(Y&7)+W+Z) - that encoding is the mac_p1p2wp2c0r variant. The 2026-12-23 probe_mac_y_law reg-Y word 0x7e42 carried Y nibble 0x2: bit 3 CLEAR, so it measured THIS law"
+            }
+          ]
+        },
+        {
+          "mnemonic": "mac_p1p2wp2c0r",
+          "status": "measured",
+          "when": {
+            "op1": 7,
+            "op2": 0,
+            "coefreg": 0,
+            "modeY": 0,
+            "Y": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "D": "D",
+            "op1": 7,
+            "X": "X",
+            "modeY": {
+              "free": true,
+              "$doc": "selector-pinned 0: the product gate is Y[3] (bit 3 of the Y nibble), not the immediate mode"
+            },
+            "Y": {
+              "from": "Y",
+              "add": 8,
+              "$doc": "register Y = 8 + reg: bit 3 SET enables the register-Y product (measured 2026-12-27)"
+            },
+            "Z": "Z",
+            "op2": 0,
+            "coefreg": 0,
+            "C": {
+              "free": true,
+              "$doc": "inert: measured identical at C=r0=1.0 and C=r0=3.0 (probe_y3 2026-12-27)"
+            },
+            "modeW": {
+              "operand_mode": "W"
+            },
+            "W": "W"
+          },
+          "shows": [
+            "D",
+            "X",
+            "Y",
+            "Z",
+            "W"
+          ],
+          "result": "rD <- -rX*r(Y&7) + W + Z (Y nibble = 8 + reg: bit 3 GATES the register-Y product; C field inert)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tool": "probe_y3 2026-12-27 (DSP5 chan 4, mc-101 session probe /tmp/opencode/mac_y_probe/probe_y3.py)",
+              "tag": "Y[3] product gate: 0x7e42/0x3004 (Y=0x2, X=r1=2, Y&7=r2=4, Z=r3=16, W=r4=8, C=r0=3) -> 22.0 = -X+W+Z (product-less, bit 3 CLEAR); 0x7e4a/0x3004 (Y=0xa=8+r2) -> 16.0 = -X*4+W+Z (PRODUCT); identical at C=r0=1.0 (C INERT). The 2026-12-23 probe_mac_y_law reg-Y word carried Y nibble 0x2 (bit 3 CLEAR), so its product-ABSENT reading is the mac_p1p2wp2c0 (Y<8) law, not a register-Y y-family law"
+            },
+            {
+              "kind": "corpus",
+              "tag": "stock seg-42 wp2c0 words: Y = 0xf = 8 + r7 (bit 3 SET 64/64), i.e. stock's dry-blend folds are 1-unit with-product macs"
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "0x478 MMTTTNNRR pair co-issue of two Y[3]=1 ops (0x7c4a + 0x7e4a) clean: r7=32.0, r6=16.0, no bundle kill (2026-12-27)"
             }
           ]
         },

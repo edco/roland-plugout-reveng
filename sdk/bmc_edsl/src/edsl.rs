@@ -526,9 +526,10 @@ impl KernelBuilder {
     // --- Stereo / slot-array views (`stereo` module; pure sugar) ---
 
     /// Opt this kernel into the fused single-rounded 3-term Mac lowering
-    /// (`±a*b + c + d` -> `mac_p1p2c0y`/`mac_p1p2wp2c0y`, stock's k42
-    /// damping-tail shape). Off by default; the fused form's equivalence
-    /// to the `.round()`-chained baseline is gated by segment cert.
+    /// (`±a*b + c + d` -> `mac_p1p2c0r`/`mac_p1p2wp2c0r`, stock's k42
+    /// damping-tail shape: register Y with the Y nibble = 8 + reg, product
+    /// gated by Y[3], measured 2026-12-27). Off by default; the fused form's
+    /// equivalence to the `.round()`-chained baseline is gated by segment cert.
     pub fn fuse3(&mut self, on: bool) {
         with_ctx(|c| c.fuse3 = on);
     }
@@ -1780,14 +1781,18 @@ impl Lowerer {
             let (oa, ob) = (self.lower_operand(a), self.lower_operand(b));
 
             // Stock fused 3-term shape: ONE product + TWO scalars lowers to
-            // the dual-field Mac `rD <- ±rX*Y + W + Z` (`mac_p1p2c0y` /
-            // `mac_p1p2wp2c0y`). TRIED 2026-12-23 and SILICON-VETOED:
-            // the y-family product exists ONLY for IMMEDIATE Y; with the
-            // REGISTER Y this producer binds (RAM coefficient cells)
-            // silicon executes the product-less adder `±rX + W + Z`
-            // (`tools/probe_mac_y_law.py`). The full-program cert diverged
-            // at every fused-site cell (digest 3a0a1697…); both rules are
-            // `lift_only` now. Kept gated OFF (`fuse3` default false).
+            // the dual-field Mac `rD <- ±rX*Y + W + Z`. TRIED 2026-12-23 and
+            // CERT-FAILED: the y-family words assembled with a REGISTER Y
+            // carry modeY = 0 and Y nibble bit 3 CLEAR, and silicon executes
+            // the product-LESS adder there (`mac_p1p2c0`/`wp2c0`, digest
+            // 3a0a1697...). VETO LIFTED 2026-12-27: the Y[3] probe (live
+            // DSP5 chan 4, /tmp/opencode/mac_y_probe/probe_y3.py) shows bit
+            // 3 GATES the register-Y PRODUCT (0x7c42 -> 26.0 vs 0x7c4a ->
+            // 32.0; C inert; 0x478 pair co-issue clean) and stock's 196
+            // sites all encode Y = 8 + reg. The scheduler binds this tree
+            // op to `mac_p1p2c0r`/`mac_p1p2wp2c0r` (isa.json Y >= 8,
+            // Y nibble written 8 + reg via the field's `add: 8`). Kept gated
+            // OFF (`fuse3` default false); k42_dsp5 opts in.
             let mut fused3 = false;
             if self.st.fuse3 && acc.is_none() && scalars.len() - s_idx >= 2 {
                 let (n0, s0) = scalars[s_idx];

@@ -1210,9 +1210,12 @@ fn export_single_block(
         // node computes `p1 (+ w) (+ p2)` on ONE multiplier: a
         // `MacTerm::Single` is the accumulate ADD, `Product` is the
         // multiply. Stock evidence: 161 measured class-0x478
-        // (`MMTTTNNRR`) bundles ship PAIRS of `mac_p1p2c0`/`mac_p1`
-        // (1 product each) + 3 transfers, i.e. sum(products)=2, legal
-        // under the same P6 budget.
+        // (`MMTTTNNRR`) bundles ship PAIRS of `mac_p1p2c0r`/`mac_p1`
+        // (1 product each: the c0-family product is gated by Y[3], and
+        // stock sets Y = 8 + reg in 196/196 words, measured 2026-12-27)
+        // + 3 transfers, i.e. sum(products)=2, legal under the same P6
+        // budget; a pair of Y[3]=1 `c0r`/`wp2c0r` ops co-issued clean on
+        // silicon the same day.
         let term_products = |t: &Option<MacTerm>| -> u8 {
             matches!(t, Some(MacTerm::Product(..))) as u8
         };
@@ -2020,9 +2023,15 @@ fn try_bind_rule(
                             && name == "Y"
                         {
                             // immediate-only variant (`absyi`, `and1i`, ...) and the
-                            // law-24 veto: y-family macs (`mac_p1p2c0y`/`wp2c0y`,
-                            // `modeY >= 1`) execute a PRODUCT-LESS adder for
-                            // REGISTER Y — bind only real immediates.
+                            // law-24 veto (narrowed 2026-12-27 by the Y[3] probe): it
+                            // fires ONLY on `modeY >= 1` y-family macs
+                            // (`mac_p1p2c0y`/`wp2c0y`), whose encoding is
+                            // immediate-Y-by-construction (modeY 0 words decode to
+                            // the register-form family). The register-Y PRODUCT
+                            // variants `mac_p1p2c0r`/`mac_p1p2wp2c0r` (modeY = 0,
+                            // Y nibble = 8 + reg, product gate = Y[3], measured
+                            // 2026-12-27 DSP5 chan 4) carry NO `modeY.ge` selector
+                            // and bind register Y here, as intended.
                             return None;
                         }
                         field_to_in_val.insert(name.as_str(), v);

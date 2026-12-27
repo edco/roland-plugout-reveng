@@ -432,7 +432,9 @@ def format_unit_tokens(
             z_r, z_n, c_r, c_n = p2b_r, p2b_n, p2a_r, p2a_n
         in_regs = [x_r, y_r, z_r, c_r, w_r]
         in_neg = [x_n, y_n, z_n, c_n, w_n]
-    elif mnem.startswith("mac_p1p2c") and len(in_regs) >= 2 and reg_fields[-2:] == ["Z", "W"]:
+    elif (mnem.startswith("mac_p1p2c")
+          and mnem not in ("mac_p1p2c0r",)  # c0r binds by field name (below)
+          and len(in_regs) >= 2 and reg_fields[-2:] == ["Z", "W"]):
         # `mac_p1p2c{1,2,3}[r]` has `shows = [D, X, Y, C, Z, W]`, while `visit_inputs`
         # supplies `[..., W, Z]`; swap ONLY when both `Z` and `W` are register inputs
         # (never when `W` is an immediate, which leaves `in_regs = [X, Y, Z]`).
@@ -456,7 +458,11 @@ def format_unit_tokens(
     # `mac_p1p2c0y` / `mac_p1p2wp2c0y` have `shows: ['D', 'X', 'Y', 'Z', 'C', 'W']` with
     # inert free `C` (emit `r0`) while IR `in_regs` order is `[X, Y, W, Z]` (or `[X, W, Z]`
     # if `Y` is immediate, etc.). Bind by field name directly!
-    if mnem in ("mac_p1p2c0y", "mac_p1p2wp2c0y"):
+    # `mac_p1p2c0r` / `mac_p1p2wp2c0r` (register-Y PRODUCT, Y nibble = 8 + reg,
+    # measured 2026-12-27) have `shows: ['D', 'X', 'Y', 'Z', 'W']` with `in_regs`
+    # order `[X, Y, W, Z]` (bridge input order); the Y field's `add: 8` in isa.json
+    # makes the assembler write the Y nibble with bit 3 SET from a plain `rN` token.
+    if mnem in ("mac_p1p2c0y", "mac_p1p2wp2c0y", "mac_p1p2c0r", "mac_p1p2wp2c0r"):
         reg_map: dict[str, tuple[int, bool]] = {}
         cur = 0
         for fn in ("X", "Y", "W", "Z"):

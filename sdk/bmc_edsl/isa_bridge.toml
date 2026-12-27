@@ -1222,6 +1222,10 @@ mnemonic = "mac_p1p2c0"
 # rounding, MUL-unit tree). Bound to `add3` (Tier 1): single-round 3-term sums
 # `(a + b + c).round()` get this candidate alongside `sum8`; the scheduler
 # picks per bundle pressure (frees A-unit `addxy` slots).
+# Y[3] law (measured 2026-12-27): this variant's selector is restricted to
+# Y < 8 (Y nibble written 0 by the free field). The stock words (Y = 8 + reg)
+# decode as `mac_p1p2c0r`: with Y[3] SET silicon computes the PRODUCT
+# rX*r(Y&7) + W + Z, so a product-less binding must keep Y[3] CLEAR.
 [rules.action]
 kind = "map"
 op = "add3"
@@ -1241,16 +1245,16 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2c0y"
-# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23): the product requires
-# IMMEDIATE Y: `rD <- rX*Y + W + Z` with the C field INERT (the legacy
-# `c*Z` reading was refuted at C=r0=3.0). With a REGISTER Y the product is
-# ABSENT: silicon decodes the plain adder `rD <- rX + W + Z`. The `fuse3`
-# producer (3-term sums, k42 resonator p/o sites) binds register Y, so the
-# damping products VANISHED: 128 picks -> cert FAIL 2026-12-23 (digest
-# 3a0a1697...) with gross divergences at every fused-site cell
-# (0x2130/2131/2134, 0x212a/212b, 0x20b0..0x20ef, 0x2400/0x2410/0x241f).
-# Stock's 128 sites encode the coefficient as an immediate; our sites
-# (RAM coefficient cells 0xc0f7+) cannot. lift_only.
+# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23, corrected by the
+# Y[3] probe 2026-12-27): modeY >= 1 (immediate Y) computes
+# `rD <- rX*Y + W + Z` with the C field INERT. The 2026-12-23 "REGISTER Y
+# -> product ABSENT" observation measured an assembled word with modeY = 0
+# and Y nibble 0x2 (bit 3 CLEAR) - that word is the product-less
+# `mac_p1p2c0` (Y < 8) law, NOT a y-family register binding (register Y with
+# modeY >= 1 is unencodable). The register-Y PRODUCT is the `mac_p1p2c0r`
+# variant (Y nibble = 8 + reg, measured 2026-12-27: 0x7c4a -> 32.0).
+# The y-family imm-Y forms stay bound to real immediates only (the
+# binding-level `modeY.ge` veto in sched_export).
 policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"
@@ -1265,6 +1269,61 @@ outputs = [{ to = "field", name = "D" }]
 [rules.action.attrs]
 p1_shape = "product"
 neg_p1 = false
+has_w = true
+p2_shape = "single"
+half = false
+
+[[rules]]
+family = "mac"
+mnemonic = "mac_p1p2c0r"
+# REGISTER-Y PRODUCT form (measured 2026-12-27, live DSP5 chan 4,
+# /tmp/opencode/mac_y_probe/probe_y3.py): with the Y nibble = 8 + reg (bit 3
+# SET) silicon computes rD <- rX*r(Y&7) + W + Z; the C field is INERT (identical
+# at C=r0=1.0 and C=r0=3.0). This is stock's convention: all 128 seg-42
+# mac_p1p2c0 words carry Y = 8 + reg. The 2026-12-23 "register Y = product-less"
+# law (probe_mac_y_law) measured the Y[3]=CLEAR control (its assembled word
+# 0x7c42 kept Y nibble 0x2): the product-less reading is the `mac_p1p2c0`
+# (Y < 8) law, unchanged. The producer binds this form from the `fuse3` 3-term
+# lowering (one product + two addends, RAM coefficient Y); mul_units = 1
+# (P6 2-multiplier budget: pairs co-issue, 0x478 MMTTTNNRR measured clean).
+policy = "both"
+[rules.action]
+kind = "map"
+op = "mac" # rD <- rX*Y + W + Z (register Y, Y nibble = 8 + reg; bit 3 gates the product)
+inputs = [
+  { from = "field", name = "X" },
+  { from = "field", name = "Y" },
+  { from = "field", name = "W" },
+  { from = "field", name = "Z" },
+]
+outputs = [{ to = "field", name = "D" }]
+[rules.action.attrs]
+p1_shape = "product"
+neg_p1 = false
+has_w = true
+p2_shape = "single"
+half = false
+
+[[rules]]
+family = "mac"
+mnemonic = "mac_p1p2wp2c0r"
+# Negative-X twin of `mac_p1p2c0r` (measured 2026-12-27): rD <- -rX*r(Y&7) +
+# W + Z with the Y nibble = 8 + reg; C inert. Stock's 68 seg-42 wp2c0 words
+# (dry-blend folds at tap-rel +8, Y nibble 0xf) are this form.
+policy = "both"
+[rules.action]
+kind = "map"
+op = "mac" # rD <- -rX*Y + W + Z (register Y, Y nibble = 8 + reg; bit 3 gates the product)
+inputs = [
+  { from = "field", name = "X" },
+  { from = "field", name = "Y" },
+  { from = "field", name = "W" },
+  { from = "field", name = "Z" },
+]
+outputs = [{ to = "field", name = "D" }]
+[rules.action.attrs]
+p1_shape = "product"
+neg_p1 = true
 has_w = true
 p2_shape = "single"
 half = false
@@ -1428,6 +1487,9 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2wp2c0"
+# Product-less adder `rD <- -rX + W + Z`, selector restricted to Y < 8
+# (Y[3] law 2026-12-27): the stock words (Y = 8 + reg) decode as
+# `mac_p1p2wp2c0r` (Y[3] SET gates the PRODUCT -rX*r(Y&7) + W + Z).
 [rules.action]
 kind = "map"
 op = "mac" # rD <- -rX + W + Z
@@ -1447,13 +1509,16 @@ half = false
 [[rules]]
 family = "mac"
 mnemonic = "mac_p1p2wp2c0y"
-# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23): IMMEDIATE Y gives
-# `rD <- -rX*Y + W + Z` (C inert, verified at C=r0=3.0). With a REGISTER Y
-# the product is ABSENT: silicon executes `-rX + W + Z`. The `fuse3`
-# producer (k42 dry-blend sites, coefficient cell 0xc077 = RAM) binds
-# register Y -> product-less adders -> cert FAIL 2026-12-23 (digest
-# 3a0a1697...). Stock's 68 sites encode the coefficient as an immediate.
-# lift_only: the y-family product is immediate-Y-only for producers.
+# SILICON LAW (isa.json + probe_mac_y_law 2026-12-23, corrected by the
+# Y[3] probe 2026-12-27): modeY >= 1 (immediate Y) computes
+# `rD <- -rX*Y + W + Z` (C inert). The 2026-12-23 "REGISTER Y -> product
+# ABSENT" observation measured an assembled word with modeY = 0 and Y nibble
+# 0x2 (bit 3 CLEAR) - that is the product-less `mac_p1p2wp2c0` (Y < 8) law.
+# The register-Y PRODUCT is the `mac_p1p2wp2c0r` variant (Y nibble = 8 + reg,
+# measured 2026-12-27: 0x7e4a -> 16.0 = -X*4+W+Z). Imm-Y forms stay bound to
+# real immediates only (binding-level `modeY.ge` veto in sched_export).
+# lift_only history: cert FAIL 2026-12-23 (digest 3a0a1697...) with register
+# Y bound to the y-mnemonics.
 policy = "both"  # T3 promotion 2026-12-24: P6-validated law, emission parity
 [rules.action]
 kind = "map"

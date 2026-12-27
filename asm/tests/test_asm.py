@@ -131,6 +131,62 @@ class Policy(unittest.TestCase):
                 self.assertFalse(self.lax.assemble(src).ok)
 
 
+class MacRegisterYProduct(unittest.TestCase):
+    """Y[3] = register-Y product gate on mac_p1p2c0/wp2c0 (measured 2026-12-27,
+    live DSP5 chan 4: 0x7c42 -> 26.0 vs 0x7c4a -> 32.0; 0x7e42 -> 22.0 vs
+    0x7e4a -> 16.0; C inert; 0x478 pair co-issue clean).
+
+    Stock seg-42 words are the independent evidence: the encoder must emit
+    them bit-exactly from the new `mac_p1p2c0r`/`mac_p1p2wp2c0r` mnemonics
+    (Y nibble = 8 + reg), and the product-less `mac_p1p2c0`/`wp2c0` (Y < 8,
+    Y nibble left 0) must keep its certified shape."""
+
+    CASES = [
+        ([0x0803, 0x3C89, 0x2003], "mac_p1p2c0r r3, r2, r1, r2, r3"),    # stock 458
+        ([0x0803, 0x1E4F, 0x1000], "mac_p1p2wp2c0r r1, r1, r7, r1, r0"), # stock 466
+        ([0x0803, 0x0C40, 0x4002], "mac_p1p2c0 r0, r1, r4, r2"),         # product-less control
+        ([0x0803, 0x7C4A, 0x3004], "mac_p1p2c0r r7, r1, r2, r3, r4"),    # probe word 2 (Y[3] set)
+        ([0x0803, 0x7C40, 0x3004], "mac_p1p2c0 r7, r1, r3, r4"),         # probe word 1 (Y nibble 2, free)
+        ([0x0803, 0x7E4A, 0x3004], "mac_p1p2wp2c0r r7, r1, r2, r3, r4"), # probe word 5 (Y[3] set)
+        ([0x0803, 0x7E40, 0x3004], "mac_p1p2wp2c0 r7, r1, r3, r4"),      # probe word 4 (Y nibble 2, free)
+    ]
+    # decode-only: the probe's product-less control words carry Y nibble 0x2 in
+    # the free field; the text drops it (a `.free` directive restores it)
+    DECODE = [
+        ([0x0803, 0x7C42, 0x3004], "mac_p1p2c0 r7, r1, r3, r4"),
+        ([0x0803, 0x7E42, 0x3004], "mac_p1p2wp2c0 r7, r1, r3, r4"),
+    ]
+
+    def test_encode_stock_words(self):
+        for want, source in self.CASES:
+            with self.subTest(source=source):
+                r = ASM.assemble(source)
+                self.assertTrue(r.ok, r.errors)
+                body = [w & 0xFFFF for w in r.words]
+                self.assertEqual(body[1:], want[1:],
+                                 "bit-3 convention: the product mnemonic must write Y = 8 + reg")
+
+    def test_decode_stock_words(self):
+        """the disassembler names the words back exactly (the Y nibble's bit 3
+        selects the mnemonic; the printed Y register is Y & 7)"""
+        for words, want in self.CASES + self.DECODE:
+            with self.subTest(words=" ".join("%04x" % w for w in words)):
+                text, _ = disasm.program(words, TABLE)
+                line = [l.split(";")[0].strip() for l in text.splitlines()
+                        if l and not l.startswith((".", ";"))]
+                self.assertEqual(len(line), 1, text)
+                self.assertEqual(line[0], want)
+
+    def test_program_round_trip(self):
+        """disassembly re-assembles bit-exact, free Y nibble restored via `.free`"""
+        for words in [c[0] for c in self.CASES]:
+            with self.subTest(words=" ".join("%04x" % w for w in words)):
+                text, _ = disasm.program(words, TABLE)
+                r = ASM.assemble(text)
+                self.assertTrue(r.ok, r.errors)
+                self.assertEqual([w & 0xFFFF for w in r.words], words)
+
+
 class RoundTrip(unittest.TestCase):
     """disassemble -> assemble must give back the same words"""
 

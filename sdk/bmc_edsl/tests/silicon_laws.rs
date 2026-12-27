@@ -1163,23 +1163,29 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
 }
 
 // ---------------------------------------------------------------------------
-// Law 24 (DSP5 `tools/probe_mac_y_law.py`, 2026-12-23; stock attribution
-// corrected 2026-12-23 by the emission-parity census, `mc-1r1/docs/
-// ISA-PROMOTION-TICKETS.md`): the REGISTER-form dual-field Macs are
-// product-LESS 3-term adders — `mac_p1p2c0 rD, rX, W, Z` computes
-// `rD <- X + W + Z` and `mac_p1p2wp2c0` computes `-X + W + Z` (probe
-// sentinels X=2, Y=4, W=8, Z=16 -> 26 and 22; the Y factor NEVER enters the
-// sum, the product gate is closed). Stock's 128+68 seg-42 sites are exactly
-// this register-form adder usage (products ride legal `mul` sites), and the
-// certified build emits the family at pick parity (mac_p1p2c0 128 = 128).
-// The immediate-Y variants (`mac_p1p2c0y`/`mac_p1p2wp2c0y`) DO compute the
-// product (`X*Y + W + Z` = 25; `-X*Y + W + Z` = 23) and stay `lift_only`
-// under ticket T3. A producer binding a PRODUCT into the register-form
-// word silently drops it (the fuse3 cert FAIL, digest `3a0a169790681e41…`).
+// Law 24 (DSP5 `tools/probe_mac_y_law.py` 2026-12-23, CORRECTED by the Y[3]
+// probe 2026-12-27, live DSP5 chan 4): the register-form dual-field Macs gate
+// the PRODUCT on Y-nibble bit 3. `mac_p1p2c0`/`mac_p1p2wp2c0` (selector
+// Y < 8; the free Y nibble is written 0) are the product-LESS 3-term adders
+// `rD <- X + W + Z` / `-X + W + Z` — sentinels X=2, W=8, Z=16: 0x7c42 -> 26.0,
+// 0x7e42 -> 22.0. The 2026-12-23 probe's "REGISTER Y" words (0x7c42/0x7e42,
+// assembled from `mac_p1p2c0y rD, rX, rY, ...` with a register: the codec
+// writes modeY = 0 and the raw Y nibble) carried bit 3 CLEAR, so that
+// observation measured THIS law, not a register-Y y-family law.
+// `mac_p1p2c0r`/`mac_p1p2wp2c0r` (selector Y >= 8, nibble = 8 + reg) compute
+// `rD <- rX*r(Y&7) + W + Z` / `-rX*r(Y&7) + W + Z`: 0x7c4a -> 32.0,
+// 0x7e4a -> 16.0; the C field is INERT in both modes (C=r0=1.0 == C=r0=3.0),
+// and two Y[3]=1 ops co-issue cleanly in the stock 0x478 MMTTTNNRR shape
+// (r7=32.0, r6=16.0, no bundle kill; sum(mul_units)=2 = P6 cap).
+// Stock's 196 seg-42 sites are ALL Y = 8 + reg (196/196, nibbles {9, 11, 15}):
+// stock's damping/dry-blend folds are 1-unit WITH-product Macs, the encoding
+// the `fuse3` producer needs. The immediate-Y variants (`mac_p1p2c0y`/
+// `mac_p1p2wp2c0y`, modeY >= 1) compute the product with an immediate Y
+// (25 / 23) and stay immediate-bound at the binding level (ticket T3).
 // ---------------------------------------------------------------------------
 
 #[test]
-fn law24_mac_p1p2c0_register_form_is_productless_adder() {
+fn law24_mac_p1p2c0_family_y3_product_gate() {
     // Sim-level: the ops the bridge maps the register-form words to are the
     // 3-term adders; with the probe sentinels the products (X*Y = 8) must
     // never appear.
@@ -1238,10 +1244,10 @@ fn law24_mac_p1p2c0_register_form_is_productless_adder() {
         "the add3 op the mac_p1p2c0 rule maps to is the plain 3-term sum"
     );
 
-    // Bridge wiring: the register-form rules carry NO Y input (product gate
-    // closed, single p1 shape); the imm-Y rules bind the product and stay
-    // lift_only (law-24 interlock, ticket T3).
-    let (_, _, bridge, _) = load_isa_and_bridge();
+    // Bridge wiring: the register-form rules carry NO Y input (Y[3] CLEAR,
+    // product gate closed, single p1 shape); the imm-Y rules bind the product
+    // and stay immediate-bound (law-24 interlock, ticket T3).
+    let (_, isa, bridge, _) = load_isa_and_bridge();
     let rule = |m: &str| {
         bridge
             .rules
@@ -1292,6 +1298,63 @@ fn law24_mac_p1p2c0_register_form_is_productless_adder() {
         // register operands on immediate-Y selector variants
         // (`er.var.when.mode.ge` guard in sched_export), so the product form
         // can only ever be emitted with a real immediate Y, the measured law.
+    }
+    // Y[3] PRODUCT variants (measured 2026-12-27, live DSP5 chan 4): the
+    // register-Y product rules are registered, policy Both, and bind the Y
+    // factor. Their isa.json selector is modeY = 0 (NOT modeY >= 1), so the
+    // binding-level veto above does not fire: register Y binds, and the
+    // assembler writes the Y nibble = 8 + reg via the field's `add: 8`
+    // (stock's 196/196 convention; round-trip-pinned in asm/tests/test_asm.py).
+    for (m, neg) in [("mac_p1p2c0r", false), ("mac_p1p2wp2c0r", true)] {
+        let r = rule(m);
+        assert_eq!(
+            r.policy,
+            LoweringPolicy::Both,
+            "{m}: Y[3]=1 register-product form PROMOTED on the 2026-12-27 silicon probe"
+        );
+        let BridgeAction::Map(mm) = &r.action else {
+            panic!("{m} must be a map rule");
+        };
+        assert_eq!(mm.op, OpKind::Mac);
+        assert_eq!(mm.attrs.p1_shape, Some(TermShape::Product));
+        assert_eq!(mm.attrs.neg_p1, neg);
+        assert!(mm.attrs.has_w);
+        assert_eq!(mm.attrs.p2_shape, Some(TermShape::Single));
+        assert!(inputs(m).contains(&"Y".into()), "{m} binds the register Y factor");
+    }
+    let mac_fam = isa
+        .instructions
+        .iter()
+        .find(|f| f.name == "mac")
+        .expect("isa.json has a mac family");
+    let vwhen = |m: &str| {
+        mac_fam
+            .variants
+            .iter()
+            .find(|v| v.mnemonic == m)
+            .unwrap_or_else(|| panic!("isa.json variant {m} missing"))
+            .when
+            .clone()
+    };
+    for m in ["mac_p1p2c0", "mac_p1p2wp2c0"] {
+        assert_eq!(
+            vwhen(m).get("Y"),
+            Some(&serde_json::json!({"lt": 8})),
+            "{m}: product-less adder selector restricted to Y[3] CLEAR"
+        );
+    }
+    for m in ["mac_p1p2c0r", "mac_p1p2wp2c0r"] {
+        let w = vwhen(m);
+        assert_eq!(
+            w.get("modeY"),
+            Some(&serde_json::json!(0)),
+            "{m}: register-form modeY (the product gate is Y[3], not the immediate mode)"
+        );
+        assert_eq!(
+            w.get("Y"),
+            Some(&serde_json::json!({"ge": 8})),
+            "{m}: Y nibble = 8 + reg (bit 3 SET) selector"
+        );
     }
     // T3 partial-block pin: the `c1` coefficient law-shape was REFUTED on
     // silicon (ISA-GAPS 2026-12-13 G-FIT: `mac_p1p2c1` 0/48 law candidate);
