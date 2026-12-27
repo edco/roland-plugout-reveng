@@ -39,7 +39,12 @@ except ImportError:
     HAS_ORTOOLS = False
 
 UNITS = ("A", "B", "M", "T", "C")
-SOLO_CTRL_MNEMS = frozenset(("call", "call_if_else", "jmp_abs", "ret"))
+# Solo control ops (`jmp_abs`, `ret`) never co-schedule with other instructions.
+# `call` and `call_if_else` co-bundle cleanly (DSP5 chan-4 silicon probe 2026-12-27:
+# T-unit stores inside `call|cond|st` and `call|call|cond|st` execute unconditionally
+# on both cond=F and cond=T; `call_if_else` is restricted to co-bundle with T-unit ops
+# only so `call 0xF@0` / `call 0xT@1` stay at 1-based positions 1 and 2).
+SOLO_CTRL_MNEMS = frozenset(("jmp_abs", "ret"))
 
 # Layout-stability law (2026-12-24, cert seed-lottery): newly promoted
 # same-cost alias/marker encodings (field-form transfers, the f7 marker,
@@ -910,6 +915,15 @@ def list_schedule_block(
                 for m in trial_ops
             ):
                 return False
+            if any(
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic == "call_if_else"
+                for m in trial_ops
+            ) and any(
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic != "call_if_else"
+                and prob.insts[m].candidates[chosen_cand[m]].unit != "T"
+                for m in trial_ops
+            ):
+                return False
             # CCTT pair lock: pair `cond` bundles stay at the certified 4-unit shape.
             if len(trial_ops) > 4 and any(
                 prob.insts[m].candidates[chosen_cand[m]].mnemonic == "cond"
@@ -1146,6 +1160,15 @@ def _inorder_schedule_block(
                 trial_ops = cur_ops + grp
                 if len(trial_ops) > 1 and any(
                     prob.insts[m].candidates[chosen_cand[m]].mnemonic in SOLO_CTRL_MNEMS
+                    for m in trial_ops
+                ):
+                    continue
+                if any(
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic == "call_if_else"
+                    for m in trial_ops
+                ) and any(
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic != "call_if_else"
+                    and prob.insts[m].candidates[chosen_cand[m]].unit != "T"
                     for m in trial_ops
                 ):
                     continue
@@ -1966,6 +1989,7 @@ def schedule_block_cpsat(
     ref_cands: list[tuple[int, int]] = []
     jmp_cands: list[tuple[int, int, int]] = []
     solo_ctrl_cands: list[tuple[int, int]] = []
+    call_if_else_cands: list[tuple[int, int]] = []
     non_r_mac_c_cands: list[tuple[int, int]] = []
     imm_cands: list[tuple[int, int, int, int]] = []
     unit_cands: dict[str, list[tuple[int, int]]] = {u: [] for u in UNITS}
@@ -1981,6 +2005,8 @@ def schedule_block_cpsat(
                 jmp_cands.append((i, k, jw))
             if cand.mnemonic in SOLO_CTRL_MNEMS:
                 solo_ctrl_cands.append((i, k))
+            if cand.mnemonic == "call_if_else":
+                call_if_else_cands.append((i, k))
             if _cand_is_non_r_mac_c(cand):
                 non_r_mac_c_cands.append((i, k))
             if cand.imm_byte_sizes:
@@ -2048,6 +2074,20 @@ def schedule_block_cpsat(
             model.Add(sum(solo_terms) == 1).OnlyEnforceIf(has_solo)
             model.Add(sum(solo_terms) == 0).OnlyEnforceIf(has_solo.Not())
             model.Add(sum(all_ops_t) == 1).OnlyEnforceIf(has_solo)
+        # `call_if_else` co-bundles ONLY with T-unit ops (keeps call slots at unit 1 & 2).
+        cie_terms = [exec_cand[i][k][t] for i, k in call_if_else_cands if t in exec_cand[i][k]]
+        if cie_terms:
+            has_cie = model.NewBoolVar(f"cie_{t}")
+            model.Add(sum(cie_terms) == 1).OnlyEnforceIf(has_cie)
+            model.Add(sum(cie_terms) == 0).OnlyEnforceIf(has_cie.Not())
+            non_t_ops_t = [
+                exec_cand[i][k][t]
+                for u in ("A", "B", "M", "C")
+                for i, k in unit_cands[u]
+                if t in exec_cand[i][k]
+            ]
+            # The `call_if_else` op itself is the sole non-T op in the bundle.
+            model.Add(sum(non_t_ops_t) == 1).OnlyEnforceIf(has_cie)
 
         # Per-bank transfer port cap: <= 2 reads / <= 2 writes per bank (Bank 5 DPC <= 1 read).
         for _, cap, idxs in active_bank_rws:

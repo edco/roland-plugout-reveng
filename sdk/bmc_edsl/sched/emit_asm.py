@@ -39,11 +39,11 @@ def fmt_hreg_imm(raw_u32: int, width_bits: int, at_byte: int, table: Any) -> str
     return f"#{val!r}@{at_byte}:{width_bits}"
 
 
-# DSP5 chan-4 silicon law (2026-12-27): `call` and `call_if_else` have NO
-# pre-call delay slot — the bundle at PC+1 executes after the callee returns
-# (O1: callee reads pre-delay r2=4; O2: PC+1 store sees callee-written r2=99;
-# O3/O4: PC+1 store overwrites callee store). Only `jmp`/`jmp_abs`/`ret` keep
-# a synthesized delay-slot NOP.
+# DSP5 chan-4/5 silicon law (2026-12-27, Law 31): on `call` and `call_if_else`,
+# PC+1 executes before the callee completes, so any register written by PC+1 that
+# is also clobbered by the callee is silently overwritten. Only `jmp`/`jmp_abs`/`ret`
+# always emit a delay-slot NOP; `call`/`call_if_else` emit a 0x0001 delay NOP in
+# `emit_kernel` whenever PC+1 writes a callee-clobbered register (`sub_clobbers`).
 DELAY_SLOT_MNEMS = frozenset(("jmp", "jmp_abs", "ret"))
 
 
@@ -69,9 +69,15 @@ def pack_bundle_slots(
     needs_delay_nop = any(o["mnemonic"] in DELAY_SLOT_MNEMS for o in ops)
     call_sites: list[dict[str, Any]] = []
 
-    # Fast path for fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`).
-    if len(ops) == 1 and ops[0]["mnemonic"] == "call_if_else":
-        meta = inst_meta[ops[0]["inst_id"]]
+    # Fast path for fused single-bundle two-way call (`3b06 00a0 00a2 <cond> <on_false> <on_true>`),
+    # optionally co-bundled with T-unit ops (`0x3a8` CCCT / `0x708` CCCTT, DSP5-verified 2026-12-27).
+    cie_op = next((o for o in ops if o["mnemonic"] == "call_if_else"), None)
+    if cie_op is not None:
+        other_ops = [o for o in ops if o is not cie_op]
+        assert all(o["unit"] == "T" for o in other_ops), (
+            f"call_if_else may only co-bundle with T-unit ops, got {[o['mnemonic'] for o in other_ops]}"
+        )
+        meta = inst_meta[cie_op["inst_id"]]
         t_true = meta["call_target"]
         t_false = meta["call_false_target"]
         cc = meta["call_cond_cc"]
@@ -97,10 +103,24 @@ def pack_bundle_slots(
             })
         else:
             addr_t = int(t_true["addr"]) & 0xFFFF
-        line = (
-            f".class {bundle['class_hex']}\n"
-            f"call 0x{addr_f:04x}@0 | call 0x{addr_t:04x}@1 | cond {cc}, {st_idx}, {sf_idx}"
-        )
+        parts = [f"call 0x{addr_f:04x}@0 | call 0x{addr_t:04x}@1 | cond {cc}, {st_idx}, {sf_idx}"]
+        next_slot = 2
+        other_ops.sort(key=lambda o: o["inst_id"])
+        for o in other_ops:
+            ometa = inst_meta[o["inst_id"]]
+            mn = o["mnemonic"]
+            v_uses_slot = (
+                mn in table.variants_by_mnemonic
+                and bool(table.variants_by_mnemonic[mn][0].uses_slot)
+            )
+            rslot = None
+            if ometa.get("ref_addr") is not None and v_uses_slot:
+                rslot = next_slot
+                next_slot += 1
+            parts.append(
+                format_unit_tokens(o, ometa, [], rslot, None, {}, table)
+            )
+        line = f".class {bundle['class_hex']}\n" + " | ".join(parts)
         return line, [], call_sites, False
 
     n_mac = sum(1 for o in ops if o["unit"] == "M")
@@ -558,6 +578,7 @@ def emit_kernel(
     prg_base_word: int = 0,
     flag_src_by_dst: dict[int, int] | None = None,
     insts_by_id: dict[int, list[dict[str, Any]]] | None = None,
+    sub_clobbers: dict[str, set[int]] | None = None,
 ) -> dict[str, Any]:
     """Two-pass emitter: Pass 1 fixes per-block word offsets; Pass 2 patches jumps & assembles."""
     table = dsp_isa.Table.load(quarantine="off")
@@ -589,6 +610,31 @@ def emit_kernel(
                 and blk_bundles[bpos + 1]["ops"]
             ):
                 delay_nop = False
+            # DSP5 chan-4 silicon law (2026-12-27, Law 31): on `call`/`call_if_else`,
+            # PC+1 executes before the callee completes, so any register written by
+            # PC+1 that is also clobbered by the callee is silently overwritten
+            # (verified: sub(r0=0) -> +0.041656, sub(r0=1) -> +0.000000, sub(no r0) -> +0.023432,
+            # WITH NOP -> +0.023432). Insert a 0x0001 delay NOP whenever PC+1 writes
+            # a callee-clobbered register.
+            if (
+                not delay_nop
+                and sub_clobbers
+                and calls
+                and bpos + 1 < len(blk_bundles)
+                and blk_bundles[bpos + 1]["ops"]
+            ):
+                clob: set[int] = set()
+                for _c in calls:
+                    if _c.get("kind") == "call" and _c.get("target") in sub_clobbers:
+                        clob.update(sub_clobbers[_c["target"]])
+                if clob:
+                    next_out = {
+                        r
+                        for _o in blk_bundles[bpos + 1]["ops"]
+                        for r in (_o.get("out_regs") or ())
+                    }
+                    if clob & next_out:
+                        delay_nop = True
             if text == "__NOP_0001__":
                 entries.append((text, cur_word, pokes, calls, 1, False))
                 cur_word += 1

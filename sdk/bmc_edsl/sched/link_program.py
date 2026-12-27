@@ -172,7 +172,11 @@ def _compile_kernel_bundle(
         if d.get("exact_delta") == 0
     }
     emitted = emit_asm.emit_kernel(
-        sched_blocks, inst_meta, prg_base_word=0, flag_src_by_dst=flag_src_by_dst
+        sched_blocks,
+        inst_meta,
+        prg_base_word=0,
+        flag_src_by_dst=flag_src_by_dst,
+        sub_clobbers=sub_clobbers,
     )
     written = _compute_written_regs(sched_blocks, inst_meta, sub_clobbers)
     return emitted, written
