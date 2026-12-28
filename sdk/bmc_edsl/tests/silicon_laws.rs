@@ -1678,27 +1678,20 @@ fn law30_shadow_spill_producer_gate() {
 #[test]
 fn fuse_ymacd_producer_offers_ymacd() {
     // Statement form (not the edsl expression layer, which already fuses
-    // into `mad`): the Stage-B builder pass must fold Mul + single-use Add.
+    // into `mad`): the builder pass must fold adjacent Mul + single-use Add
+    // into `ymacd` when the RMW operand `d` is dead after the add.
     let mut pk = ProbeKernel::new("fuse_ymacd_pin");
-    let d = pk.ld(0x0300); // accumulator
+    let d = pk.ld(0x0300); // accumulator (dead after ymacd)
     let x = pk.ld(0x0301); // coefficient
     let y = pk.ld(0x0302); // addend
     let t = pk.push(Op::Mul(Operand::Val(d), Operand::Val(x)))[0];
     let n = pk.push(Op::Add(Operand::Val(t), Operand::Val(y)))[0];
     pk.st(0x0010, n);
-    // Round-4 co-liveness gate: fusion requires the multiplied operands to
-    // be live at the add's issue point (a consumer at instruction index >=
-    // the add). These stores make d and x co-live; the negative pin below
-    // omits them and must fuse nothing.
-    pk.st(0x0011, d);
-    pk.st(0x0012, x);
+    pk.st(0x0012, x); // x may remain live after ymacd; d must be dead
     let k = pk.finish();
 
     let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
-    // The lever is measured census-negative at k42 ship shape (recurrence-
-    // chain pipelining), so the DEFAULT is OFF; the pin exercises the
-    // mechanism with the flag ON.
-    let cfg = ExportConfig { fuse_ymacd: true, ..ExportConfig::default() };
+    let cfg = ExportConfig::default();
     let exported = export_kernel_bundle(
         &k, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
     )
@@ -1720,16 +1713,16 @@ fn fuse_ymacd_producer_offers_ymacd() {
     }
     assert_eq!(
         ymacd_offers, 1,
-        "Mul(D,X) + single-use Add(t,Y) must fuse to ONE ymacd offer"
+        "Mul(D,X) + single-use Add(t,Y) with dead D must fuse to ONE ymacd offer"
     );
     assert_eq!(mul_offers, 0, "the standalone mul must be consumed by the fusion");
 }
 
 #[test]
 fn fuse_ymacd_gate_requires_colive() {
-    // Same site as the positive pin WITHOUT later consumers of d and x:
-    // fusion would extend their live ranges (the measured regression
-    // mechanism), so the co-liveness gate must refuse it (no ymacd offer).
+    // RMW legality pin: if BOTH mul operands remain live after the add,
+    // `ymacd` cannot overwrite either register without clobbering a live value,
+    // so the gate MUST refuse fusion (0 ymacd offers).
     let mut pk = ProbeKernel::new("fuse_ymacd_gate");
     let d = pk.ld(0x0300);
     let x = pk.ld(0x0301);
@@ -1737,10 +1730,12 @@ fn fuse_ymacd_gate_requires_colive() {
     let t = pk.push(Op::Mul(Operand::Val(d), Operand::Val(x)))[0];
     let n = pk.push(Op::Add(Operand::Val(t), Operand::Val(y)))[0];
     pk.st(0x0010, n);
+    pk.st(0x0011, d);
+    pk.st(0x0012, x);
     let k = pk.finish();
 
     let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
-    let cfg = ExportConfig { fuse_ymacd: true, ..ExportConfig::default() };
+    let cfg = ExportConfig::default();
     let exported = export_kernel_bundle(
         &k, &isa, &bridge, &validated, &cfg, &BTreeMap::new(),
     )
@@ -1758,7 +1753,7 @@ fn fuse_ymacd_gate_requires_colive() {
     }
     assert_eq!(
         ymacd_offers, 0,
-        "single-use mul operands (no co-liveness) must NOT be fused"
+        "mul whose operands are both live after the add must NOT fuse to RMW ymacd"
     );
 }
 

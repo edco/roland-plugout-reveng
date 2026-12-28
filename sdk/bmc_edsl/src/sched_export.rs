@@ -225,8 +225,7 @@ pub struct ExportConfig {
     /// (overlapping windows may share a physical register at save time =
     /// clobber), no call inside a window (callee clobbers the physical
     /// register mid-window), and stacks persist across samples so PUSH/POP
-    /// must stay balanced. Default OFF; promotion rides on a same-knob
-    /// relink vs the certified 1,696 base.
+    /// must stay balanced. Default ON.
     pub shadow_spill: bool,
     /// Phase-4 lever (2026-12-24): cap on fixed-cell load dedup. When > 0, the
     /// builder reuses ONE load result of the top-`cap` most-reloaded fixed
@@ -288,8 +287,8 @@ impl Default for ExportConfig {
             allow_mad_on_mac: true,
             preserve_imm_widths: false,
             allow_spill: true,
-            fuse_ymacd: false,
-            shadow_spill: false,
+            fuse_ymacd: true,
+            shadow_spill: true,
             fixed_load_dedup_cap: 0,
             max_live_regs: 8,
             scratch_pool: Vec::new(),
@@ -422,13 +421,6 @@ pub fn export_kernel_bundle(
             &mut next_inst,
         );
 
-        // 1d'. Phase-4 density lever: fold `Mul(D,X)` + `Add(t,Y)` pairs into
-        // one `ymacd` word (`rD <- Y + D*X`, law 14, bridge `both`): stock's
-        // resonator spelling (1 A-unit word) vs our 2-word mul+add.
-        if cfg.fuse_ymacd {
-            fuse_ymacd(&mut work.blocks[bi]);
-        }
-
         // 1a''. Phase-4 lever: capped fixed-cell load dedup (k42 census: top
         // cells re-loaded 17-34x per unrolled program; cap bounds the added
         // register pressure). No-op when cap = 0 (default).
@@ -482,6 +474,18 @@ pub fn export_kernel_bundle(
             &mut next_inst,
         )?;
         prune_dead_pure_insts(&mut work.blocks[bi], &live_out);
+        // 2b. Pressure-gated `Mul(D,X) + Add(t,Y) -> ymacd` fusion: runs AFTER
+        // load sinking and register-pressure reduction so `live_at[i]` reflects
+        // true post-spill live pressure. Require >= 3 free registers headroom
+        // (`live_at[i] <= max_live_regs - 3`, i.e. <= 5 on 8-reg hardware) so
+        // 3-input RMW `ymacd` ops don't choke CP-SAT packing or stereo pairs.
+        if cfg.fuse_ymacd {
+            fuse_ymacd(
+                &mut work.blocks[bi],
+                &live_out,
+                cfg.max_live_regs.saturating_sub(3),
+            );
+        }
         spill_reports.push(report);
 
         let prob = export_single_block(
@@ -3797,7 +3801,21 @@ fn split_shared_rmw_inputs(
 /// purity - single-use product `t`, ungated pair, one result each. Saves one
 /// issued word (A-unit mul) and one B-unit add per site; stock spells the
 /// resonator self-multiply-accumulate this way (`ymacd` x324 in seg42 sec0).
-fn fuse_ymacd(blk: &mut Block) {
+fn fuse_ymacd(blk: &mut Block, live_out: &BTreeSet<u32>, max_live_at_site: usize) {
+    // Exact post-spill live count at each instruction (backward liveness).
+    let n_insts = blk.insts.len();
+    let mut live_at = vec![0usize; n_insts];
+    let mut cur_live: BTreeSet<u32> = live_out.clone();
+    for j in (0..n_insts).rev() {
+        for &r in &blk.insts[j].results {
+            cur_live.remove(&r.0);
+        }
+        for v in inst_reads(&blk.insts[j]) {
+            cur_live.insert(v);
+        }
+        live_at[j] = cur_live.len();
+    }
+
     // value -> producing instruction index
     let mut producer: BTreeMap<u32, usize> = BTreeMap::new();
     for (j, inst) in blk.insts.iter().enumerate() {
@@ -3830,18 +3848,6 @@ fn fuse_ymacd(blk: &mut Block) {
             consumers.entry(v).or_default().push(j);
         }
     }
-    let colive_at = |op: &Operand, i: usize| -> bool {
-        match op {
-            // Immediates and runtime-poked immediates bind in the word
-            // (no register live range); NegVal reads the same register as
-            // its value.
-            Operand::Imm(..) | Operand::Poked(_) => true,
-            Operand::Val(v) | Operand::NegVal(v) => consumers
-                .get(&v.0)
-                .map(|js| js.iter().any(|&j| j >= i))
-                .unwrap_or(false),
-        }
-    };
 
     let mut drop: Vec<usize> = Vec::new();
     let dbg = std::env::var("FUSE_YMACD_DEBUG").is_ok();
@@ -3904,10 +3910,24 @@ fn fuse_ymacd(blk: &mut Block) {
                 if dv == tv {
                     continue;
                 }
-                // Round-4 co-liveness gate: fusion must extend NO live
-                // range - both multiplied operands must already be read at
-                // an instruction >= the add site (or be immediates).
-                if !(colive_at(&x_f, i) && colive_at(&d_f, i)) {
+                // Mandatory RMW legality: `ymacd rD, X, Y` overwrites `rD`, so
+                // `dv` MUST be dead after instruction `i` (no consumer at j > i
+                // and not live out of the block).
+                let d_live_after = live_out.contains(&dv.0)
+                    || consumers
+                        .get(&dv.0)
+                        .map(|js| js.iter().any(|&j| j > i))
+                        .unwrap_or(false);
+                if d_live_after {
+                    continue;
+                }
+                // Local register-pressure headroom gate: require every
+                // instruction across `[m..=i]` to have >= 3 free registers
+                // headroom (`<= max_live_at_site`, i.e. <= 5 on 8-reg HW).
+                // This allows `sink_readonly_loads` to sink `ld y` between
+                // `m` and `i` while ensuring 3-input RMW `ymacd` never
+                // crowds the 8-register budget or chokes stereo pairing.
+                if (m..=i).any(|k| live_at[k] > max_live_at_site) {
                     continue;
                 }
                 n_colive += 1;
