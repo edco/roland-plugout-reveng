@@ -614,7 +614,16 @@ impl<H: HardwareHooks> Interpreter<H> {
             }
             Op::Floor(y) => set1!(floor_word(vals[y.0 as usize])),
             Op::Ceil(y) => set1!(ceil_word(vals[y.0 as usize])),
-            Op::ReadF5 { y } => set1!(self.hooks.eval_f5(*y, state.ring_pos)),
+            Op::ReadF5 { y } => {
+                // Live-verified DSP2/DSP0: `f5 rD, -r1` (`y == 9`) reads `h5`.
+                let hooked = self.hooks.eval_f5(*y, state.ring_pos);
+                let out = if *y == 9 && hooked == DspWord::ZERO {
+                    state.hregs[1]
+                } else {
+                    hooked
+                };
+                set1!(out);
+            }
             Op::AddHMod512 { d, hreg } => {
                 let sum = vals[d.0 as usize].to_q64() + state.hregs[hreg.index()].to_q64();
                 set1!(pack_q64(sum));

@@ -187,11 +187,25 @@ pub struct DepEdgeJson {
 // 2. Configuration & Errors
 // =============================================================================
 
+/// Live-verified DSP5 `CondCode -> FlagGroup` mapping (`G1=4..7`, `G2=8..11`,
+/// `G3=12..15`, `G4=16..19`, `G5=20..23`, `4*g + {0:!Z, 1:!N, 2:!V, 3:N|Z}`).
+pub fn default_cc_to_group(cc: CondCode) -> Option<FlagGroup> {
+    match cc.0 / 4 {
+        1 => Some(FlagGroup::G1),
+        2 => Some(FlagGroup::G2),
+        3 => Some(FlagGroup::G3),
+        4 => Some(FlagGroup::G4),
+        5 => Some(FlagGroup::G5),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportConfig {
     /// Optional mapping from 5-bit `CondCode` to its hardware `FlagGroup`.
-    /// When `None`, predicated ops conservatively depend on all 5 flag groups.
-    pub cc_to_group: Option<fn(CondCode) -> FlagGroup>,
+    /// Defaults to `Some(default_cc_to_group)` (`4..=23 -> G1..G5`); when
+    /// `None`, predicated ops conservatively depend on all 5 flag groups.
+    pub cc_to_group: Option<fn(CondCode) -> Option<FlagGroup>>,
     /// Minimum cycles between `TapRequest` and a subsequent Bank-2 load.
     pub tap_latency: u32,
     /// Allow `Op::Mad` (`c ± a*b`) to also emit non-RMW `mac_p1`/`mac_p1w2` candidates.
@@ -210,9 +224,8 @@ pub struct ExportConfig {
     /// k42 sites and removes 138 body words, but the stream regrows +99 hw
     /// words (sec0 1,719 vs certified 1,694, est 1,745 vs 1,720): at
     /// accumulator-recurrence sites the removed product `t` was the
-    /// pipelining break-point; remat/spill growth (+237) swamps the fusion
-    /// win. Default OFF; promotion rides on pairing it with pressure shaping
-    /// (remat of the recurrence operands), NOT on scheduler-knob luck.
+    /// Co-liveness/pressure-gated `Mul(D,X) + Add(t,Y) -> ymacd` fusion.
+    /// Default ON (post-spill headroom cap `live_at[k] <= max_live_regs - 3`).
     pub fuse_ymacd: bool,
     /// T2 producer (2026-12-24, ISA-PROMOTION-TICKETS): Stage-B spills take
     /// the hardware f6 stack (PUSH+POP, 1+1 B-unit words, register free
@@ -282,7 +295,7 @@ pub struct ExportConfig {
 impl Default for ExportConfig {
     fn default() -> Self {
         Self {
-            cc_to_group: None,
+            cc_to_group: Some(default_cc_to_group),
             tap_latency: 1,
             allow_mad_on_mac: true,
             preserve_imm_widths: false,
@@ -875,8 +888,8 @@ fn legalize_unmatched_macs(
     for inst in blk.insts.drain(..) {
         if let Op::Mac {
             p1: Some(p1),
-            neg_p1: true,
-            w: Some(w),
+            neg_p1,
+            w,
             p2: Some(p2),
             half: false,
             w_mul_c: false,
@@ -892,8 +905,8 @@ fn legalize_unmatched_macs(
                     id: InstId(*next_inst),
                     op: Op::Mac {
                         p1: Some(p1),
-                        neg_p1: true,
-                        w: Some(w),
+                        neg_p1,
+                        w,
                         p2: None,
                         half: false,
                         w_mul_c: false,
@@ -903,16 +916,20 @@ fn legalize_unmatched_macs(
                     origin: inst.origin,
                 };
                 *next_inst += 1;
-                let step2 = Inst {
-                    id: inst.id,
-                    op: Op::Mac {
-                        p1: Some(p2),
+                let step2_op = match p2 {
+                    MacTerm::Single(s) => Op::Add(Operand::Val(tmp), s),
+                    p2_prod => Op::Mac {
+                        p1: Some(p2_prod),
                         neg_p1: false,
                         w: Some(Operand::Val(tmp)),
                         p2: None,
                         half: false,
                         w_mul_c: false,
                     },
+                };
+                let step2 = Inst {
+                    id: inst.id,
+                    op: step2_op,
                     results: inst.results,
                     pred: inst.pred,
                     origin: inst.origin,
@@ -2329,8 +2346,8 @@ fn build_dep_edges(
             _ => None,
         };
         if let Some(cc) = pred_cc {
-            let groups: Vec<FlagGroup> = match cfg.cc_to_group {
-                Some(f) => vec![f(cc)],
+            let groups: Vec<FlagGroup> = match cfg.cc_to_group.and_then(|f| f(cc)) {
+                Some(g) => vec![g],
                 None => vec![FlagGroup::G1, FlagGroup::G2, FlagGroup::G3, FlagGroup::G4, FlagGroup::G5],
             };
             for g in groups {
@@ -3402,6 +3419,10 @@ fn shadow_window_legal(
     def_idx: usize,
     use_idx: usize,
 ) -> bool {
+    // Hardware exact depth = 3 saturating shift register (Law 25/30).
+    // Allow strictly nested (laminar) windows up to depth 3 while forbidding
+    // crossing intervals, coincident endpoints, and intervening calls.
+    const MAX_F6_NEST_DEPTH: usize = 3;
     let (s_new, p_new) = (def_idx + 1, use_idx);
     if p_new <= s_new + 1 {
         return false;
@@ -3412,10 +3433,37 @@ fn shadow_window_legal(
         }
     }
     let pos = |id: u32| blk.insts.iter().position(|x| x.id.0 == id);
-    windows.iter().all(|&(s, p)| match (pos(s), pos(p)) {
-        (Some(s), Some(p)) => !(s < p_new && s_new < p),
-        _ => false,
-    })
+    let mut resolved = Vec::with_capacity(windows.len());
+    for &(s_id, p_id) in windows {
+        let (Some(s), Some(p)) = (pos(s_id), pos(p_id)) else {
+            return false;
+        };
+        // Reject coincident endpoints or crossing intervals.
+        if s == s_new || p == p_new || s == p_new || p == s_new {
+            return false;
+        }
+        let crosses = (s < s_new && s_new < p && p < p_new)
+            || (s_new < s && s < p_new && p_new < p);
+        if crosses {
+            return false;
+        }
+        resolved.push((s, p));
+    }
+    // Enforce exact depth <= MAX_F6_NEST_DEPTH for the new window and any
+    // existing window it encloses.
+    let enclosing_new = resolved.iter().filter(|&&(s, p)| s < s_new && p_new < p).count();
+    if enclosing_new >= MAX_F6_NEST_DEPTH {
+        return false;
+    }
+    for &(si, pi) in &resolved {
+        if s_new < si && pi < p_new {
+            let depth = 1 + resolved.iter().filter(|&&(sj, pj)| sj < si && pi < pj).count();
+            if depth >= MAX_F6_NEST_DEPTH {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn reduce_register_pressure(
@@ -3827,7 +3875,7 @@ fn fuse_ymacd(blk: &mut Block, live_out: &BTreeSet<u32>, max_live_at_site: usize
     let mut uses: BTreeMap<u32, usize> = BTreeMap::new();
     for inst in &blk.insts {
         for v in inst_reads(inst) {
-            *uses.entry(v).and_modify(|c| *c += 1).or_insert(1);
+            let _ = uses.entry(v).and_modify(|c| *c += 1).or_insert(1);
         }
     }
 
@@ -3976,7 +4024,7 @@ fn dedup_fixed_cell_loads(blk: &mut Block, cap: usize, threshold: u32) {
     let mut counts: BTreeMap<(MemBank, u16), u32> = BTreeMap::new();
     for inst in &blk.insts {
         if let Op::LoadDirect(MemRef::Fixed(a)) = &inst.op {
-            *counts.entry((a.bank, a.offset)).and_modify(|c| *c += 1).or_insert(1);
+            let _ = counts.entry((a.bank, a.offset)).and_modify(|c| *c += 1).or_insert(1);
         }
     }
     let mut hot: Vec<((MemBank, u16), u32)> = counts

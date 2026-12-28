@@ -140,7 +140,8 @@ pub mod prelude {
     pub use crate::numfmt::{DspWord, ImmWidth};
     pub use crate::program::{Program, SubPlacement};
     pub use crate::stereo::{
-        Cells, CellsView, FoldCells, ParamsCells, ParamsView, StereoCells, StereoSig, StereoView,
+        Cells, CellsView, FoldCells, IndexedView, ParamsCells, ParamsView, RelocCellsView,
+        RelocParamsView, RelocStereoView, StereoCells, StereoIndexedView, StereoSig, StereoView,
     };
 }
 
@@ -444,33 +445,129 @@ impl Sig {
         let o = with_ctx(|c| c.stmt_multi(StmtOp::RecipSeed(self), 3));
         (o[0], o[1], o[2])
     }
+    /// Hardware 4-op reciprocal (`recipseed` + 3x `newton`, ~1e-8 error).
+    /// Domain: `|x| >= 2^-9` (`recipseed` outputs 0 when `2^-e >= 512`).
+    pub fn recip(self) -> Sig {
+        let (mut d, mut d1, mut y) = self.recip_seed();
+        for _ in 0..3 {
+            (d, d1, y) = Sig::newton(d, d1, y);
+        }
+        d
+    }
     pub fn sqrt_split(self) -> (Sig, Sig, Sig) {
         let o = with_ctx(|c| c.stmt_multi(StmtOp::SqrtSplit(self), 3));
         (o[0], o[1], o[2])
+    }
+    /// Hardware square root (`sqrtsplit` + 2 Newton steps, ~2e-7 error, `x > 0`).
+    pub fn sqrt(self) -> Sig {
+        let (m, mut q, t) = self.sqrt_split();
+        for _ in 0..2 {
+            let w = (m * q * q).round();
+            q = (q * 1.5 - 0.5 * w * q).round();
+        }
+        m * q * t
+    }
+    /// Hardware reciprocal square root (`sqrtsplit` + 2 Newton steps, ~2e-7 error, `x > 0`).
+    pub fn rsqrt(self) -> Sig {
+        let (m, mut q, t) = self.sqrt_split();
+        for _ in 0..2 {
+            let w = (m * q * q).round();
+            q = (q * 1.5 - 0.5 * w * q).round();
+        }
+        q * t.recip()
     }
     pub fn exp_split(self) -> (Sig, Sig) {
         let o = with_ctx(|c| c.stmt_multi(StmtOp::ExpSplit(self), 2));
         (o[0], o[1])
     }
+    /// Hardware exponential `e^x` (`expsplit` + degree-6 Horner in `frac(x)`,
+    /// `floor(x) in [-19, 6]`, ~6e-8 relative error near 0).
+    pub fn exp(self) -> Sig {
+        const EXP_POLY: [f64; 7] = [
+            1.000_000_056_59,
+            0.999_996_450_303,
+            0.500_051_973_938,
+            0.166_360_755_989,
+            0.042_538_763_698_7,
+            0.007_065_733_560_93,
+            0.002_267_939_998_27,
+        ];
+        let (e_int, frac) = self.exp_split();
+        let mut p = imm24(EXP_POLY[6]);
+        for &c in EXP_POLY[..6].iter().rev() {
+            p = p * frac + c;
+        }
+        p * e_int
+    }
+    /// Hardware base-2 exponential `2^x = e^(x * ln 2)`.
+    pub fn exp2(self) -> Sig {
+        (self * core::f64::consts::LN_2).exp()
+    }
     pub fn log2_split(self) -> (Sig, Sig) {
         let o = with_ctx(|c| c.stmt_multi(StmtOp::Log2Split(self), 2));
         (o[0], o[1])
+    }
+    /// Hardware base-2 logarithm `log2(x)` (`log2split` + degree-6 Horner in `m - 1`,
+    /// ~5e-6 octaves, `x > 0`).
+    pub fn log2(self) -> Sig {
+        const LOG2_POLY: [f64; 7] = [
+            -8.931_374_607e-7,
+            1.442_674_845,
+            -0.721_116_160_4,
+            0.481_979_363_3,
+            -0.370_486_320_2,
+            0.287_649_965_7,
+            -0.139_501_986_4,
+        ];
+        let (e, m) = self.log2_split();
+        let u = m - 1.0;
+        let mut p = imm24(LOG2_POLY[6]);
+        for &c in LOG2_POLY[..6].iter().rev() {
+            p = p * u + c;
+        }
+        p + e
+    }
+    /// Hardware natural logarithm `ln(x) = log2(x) * ln 2` (`x > 0`).
+    pub fn ln(self) -> Sig {
+        self.log2() * core::f64::consts::LN_2
+    }
+    /// Hardware `atanhsplit`: returns `((x-1)/2^k, (x+1)/2^k, ~1/m)` (used for `ln(x) = 2*atanh((x-1)/(x+1))`).
+    pub fn atanh_split(self) -> (Sig, Sig, Sig) {
+        let o = with_ctx(|c| c.stmt_multi(StmtOp::AtanhSplit(self), 3));
+        (o[0], o[1], o[2])
+    }
+    /// Hardware hyperbolic tangent via `(e^(2x) - 1) / (e^(2x) + 1)`, clamped to
+    /// `[-3.0, 3.0]` so `2x in [-6, 6]` stays inside `expsplit`'s ROM range.
+    pub fn tanh(self) -> Sig {
+        let e2x = (self.clamp(-3.0, 3.0) * 2.0).exp();
+        (e2x - 1.0).div(e2x + 1.0)
     }
 
     pub fn cmp_in(self, y: impl IntoSig, group: FlagGroup, cc: CondCode) -> Cond {
         let neg_y = -y.into_sig();
         with_ctx(|c| {
+            c.reserved_flag_groups |= 1u8 << group.index();
             c.stmt_void(None, StmtOp::Cmp(self, neg_y));
             c.stmt_void(None, StmtOp::SetFlags(group));
         });
         Cond(CondPred { cc, negate: false })
     }
-    pub fn gt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_LE).not() }
-    pub fn ge(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_GE) }
-    pub fn lt(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_GE).not() }
-    pub fn le(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_LE) }
-    pub fn eq(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_NE).not() }
-    pub fn ne(self, y: impl IntoSig) -> Cond { self.cmp_in(y, FlagGroup::G1, CC_G1_NE) }
+    fn cmp_auto(self, y: impl IntoSig, cc_off: u8) -> Cond {
+        let neg_y = -y.into_sig();
+        let cc = with_ctx(|c| {
+            let group = c.alloc_flag_group();
+            c.stmt_void(None, StmtOp::Cmp(self, neg_y));
+            c.stmt_void(None, StmtOp::SetFlags(group));
+            CondCode(4 * (group.index() as u8 + 1) + cc_off)
+        });
+        Cond(CondPred { cc, negate: false })
+    }
+    pub fn gt(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 3).not() }
+    pub fn ge(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 1) }
+    pub fn lt(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 1).not() }
+    pub fn le(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 3) }
+    pub fn eq(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 0).not() }
+    pub fn ne(self, y: impl IntoSig) -> Cond { self.cmp_auto(y, 0) }
 }
 
 impl<R: IntoSig> Add<R> for Sig {
@@ -524,15 +621,6 @@ impl KernelBuilder {
     }
 
     // --- Stereo / slot-array views (`stereo` module; pure sugar) ---
-
-    /// Opt this kernel into the fused single-rounded 3-term Mac lowering
-    /// (`±a*b + c + d` -> `mac_p1p2c0r`/`mac_p1p2wp2c0r`, stock's k42
-    /// damping-tail shape: register Y with the Y nibble = 8 + reg, product
-    /// gated by Y[3], measured 2026-12-27). Off by default; the fused form's
-    /// equivalence to the `.round()`-chained baseline is gated by segment cert.
-    pub fn fuse3(&mut self, on: bool) {
-        with_ctx(|c| c.fuse3 = on);
-    }
 
     /// Mono cell run: `v[i]` loads, `v.set(i, s)` stores.
     pub fn cells(&mut self, len: u16, base: u16) -> crate::stereo::CellsView {
@@ -736,6 +824,19 @@ impl KernelBuilder {
         });
     }
 
+    /// Clear `count` consecutive indexed cells at `bank[hreg + 0..count]` using
+    /// compact 4-bit stores (`< 16`) or 10-bit `stf` (`< 1024`).
+    pub fn clear_run(&mut self, bank: MemBank, hreg: HReg, count: u16, val: impl IntoSig) {
+        let v = val.into_sig();
+        for i in 0..count {
+            if i < 16 {
+                self.store_indexed(bank, hreg, i as u8, v);
+            } else {
+                self.store_indexed10(bank, hreg, i, v);
+            }
+        }
+    }
+
     pub fn load_reg_indirect(&mut self, bank: MemBank, addr: Sig) -> Sig {
         with_ctx(|c| c.stmt_val(StmtOp::LoadRegIndirect(bank, addr)))
     }
@@ -774,7 +875,8 @@ impl KernelBuilder {
         with_ctx(|c| c.stmt_val(StmtOp::ShadowPop(saved)))
     }
 
-    /// `f6 rD, r2` shadow-bank PEEK: restores the shadow slot WITHOUT clearing it.
+    /// `f6 rD, r2` shadow-bank SWAP/XCHG: exchanges `rD` with the top of `rD`'s
+    /// depth-3 LIFO stack (destructive SWAP, NOT non-destructive peek; Law 25/30).
     pub fn shadow_peek(&mut self, saved: Sig) -> Sig {
         with_ctx(|c| c.stmt_val(StmtOp::ShadowPeek(saved)))
     }
@@ -1041,15 +1143,14 @@ impl KernelBuilder {
         emit_chain(self, selector, &owned, default.cloned());
     }
 
-    // --- Real multi-block CFG branches (`+ 'static` prevents capturing outer `&mut`) ---
+    // --- Real multi-block CFG branches (`&mut self` borrow prevents capturing outer `&mut`) ---
 
     /// Emit a void multi-block CFG branch (`Terminator::Branch` + merge block).
-    /// Closures are `'static`: capture `Copy` handles (`Sig`, `Slot`, `Ring`, `Poked`) with `move`.
     pub fn branch(
         &mut self,
         cond: Cond,
-        on_true: impl FnOnce(&mut KernelBuilder) + 'static,
-        on_false: impl FnOnce(&mut KernelBuilder) + 'static,
+        on_true: impl FnOnce(&mut KernelBuilder),
+        on_false: impl FnOnce(&mut KernelBuilder),
     ) {
         // Allocate blocks in topological fall-through order:
         //   cur -> tb (= cur + 1) ... end_t -> eb (= end_t + 1) ... end_f -> mb (= end_f + 1)
@@ -1083,8 +1184,8 @@ impl KernelBuilder {
     pub fn branch_val<T: IntoSig, F: IntoSig>(
         &mut self,
         cond: Cond,
-        on_true: impl FnOnce(&mut KernelBuilder) -> T + 'static,
-        on_false: impl FnOnce(&mut KernelBuilder) -> F + 'static,
+        on_true: impl FnOnce(&mut KernelBuilder) -> T,
+        on_false: impl FnOnce(&mut KernelBuilder) -> F,
     ) -> Sig {
         let (cur, tb) = with_ctx(|c| {
             let cur = c.cur_block;
@@ -1183,6 +1284,7 @@ enum StmtOp {
     RecipSeed(Sig),
     SqrtSplit(Sig),
     ExpSplit(Sig),
+    AtanhSplit(Sig),
     Log2Split(Sig),
     Call(CallTarget, Vec<Sig>, Vec<u8>, Vec<u8>, Option<Vec<u8>>),
     CallIfElse(CondPred, CallTarget, CallTarget, Vec<Sig>, Vec<u8>, Vec<u8>, Option<Vec<u8>>),
@@ -1226,12 +1328,10 @@ pub(crate) struct BuilderState {
     params_tables: Vec<(u16, u16)>,
     /// Stereo pair links declared by `stereo` views/ops (see `StereoPairDecl`).
     stereo_pairs: Vec<StereoPairDecl>,
-    /// Opt-in: lower `±a*b + c + d` sum trees to the fused single-rounded
-    /// dual-field Mac (`mac_p1p2c0y` family, stock's shape for k42's
-    /// damping tails). Default false: the double-rounded `.round()` chain
-    /// stays 1:1 with the baseline oracle. Equivalence of the fused form is
-    /// a SILICON law gated by segment cert.
-    fuse3: bool,
+    /// Bitmask of `FlagGroup`s (`0..5`) explicitly reserved via `cmp_in`.
+    reserved_flag_groups: u8,
+    /// Round-robin cursor (`0..5`) for automatic `FlagGroup` allocation.
+    next_flag_group: u8,
 }
 
 /// A stereo-pair link recorded at emit time, resolved to inst ids by the
@@ -1264,14 +1364,27 @@ impl BuilderState {
             fixed_store_targets: Vec::new(),
             params_tables: Vec::new(),
             stereo_pairs: Vec::new(),
-            // Default ON (2026-12-28): Law 24 Y[3]=1 register-Y MAC product gate
-            // is silicon-verified and certified on k42 (128+68 sites).
-            fuse3: true,
+            reserved_flag_groups: 0,
+            next_flag_group: 0,
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
         debug_assert_eq!((z.0, o.0), (Sig::ZERO.0, Sig::ONE.0));
         s
+    }
+
+    fn alloc_flag_group(&mut self) -> FlagGroup {
+        const GROUPS: [FlagGroup; 5] = [
+            FlagGroup::G1, FlagGroup::G2, FlagGroup::G3, FlagGroup::G4, FlagGroup::G5,
+        ];
+        for step in 0..5u8 {
+            let idx = (self.next_flag_group + step) % 5;
+            if (self.reserved_flag_groups & (1u8 << idx)) == 0 {
+                self.next_flag_group = (idx + 1) % 5;
+                return GROUPS[idx as usize];
+            }
+        }
+        FlagGroup::G1
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -1558,7 +1671,7 @@ impl Lowerer {
                     | StmtOp::ShadowSave(x) | StmtOp::ShadowPop(x) | StmtOp::ShadowPeek(x)
                     | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
                     | StmtOp::Dsp6EnvWrite(_, _, x) | StmtOp::Frexp(x) | StmtOp::RecipSeed(x)
-                    | StmtOp::SqrtSplit(x) | StmtOp::ExpSplit(x) | StmtOp::Log2Split(x) => mark(b, *x),
+                    | StmtOp::SqrtSplit(x) | StmtOp::ExpSplit(x) | StmtOp::Log2Split(x) | StmtOp::AtanhSplit(x) => mark(b, *x),
                     StmtOp::StoreRegIndirect(_, a, x) => { mark(b, *a); mark(b, *x); }
                     StmtOp::Cmp(x, y) | StmtOp::DivSeed(x, y) => { mark(b, *x); mark(b, *y); }
                     StmtOp::Newton(d, d1, y) => { mark(b, *d); mark(b, *d1); mark(b, *y); }
@@ -1624,6 +1737,7 @@ impl Lowerer {
             StmtOp::SqrtSplit(x) => { let x = *x; Op::SqrtSplit(self.lower_val(x)) }
             StmtOp::ExpSplit(x) => { let x = *x; Op::ExpSplit(self.lower_val(x)) }
             StmtOp::Log2Split(x) => { let x = *x; Op::Log2Split(self.lower_val(x)) }
+            StmtOp::AtanhSplit(x) => { let x = *x; Op::AtanhSplit(self.lower_val(x)) }
             StmtOp::Call(t, arg_sigs, arg_regs, ret_regs, clobbers) => {
                 let (t, arg_sigs, arg_regs, ret_regs, clobbers) = (
                     t.clone(), arg_sigs.clone(), arg_regs.clone(), ret_regs.clone(), clobbers.clone()
@@ -1821,11 +1935,10 @@ impl Lowerer {
             // op to `mac_p1p2c0r`/`mac_p1p2wp2c0r` (isa.json Y >= 8,
             // Y nibble written 8 + reg via the field's `add: 8`). Default ON.
             let mut fused3 = false;
-            if self.st.fuse3 && acc.is_none() && scalars.len() - s_idx >= 2 {
+            if acc.is_none() && scalars.len() - s_idx >= 2 {
                 let (n0, s0) = scalars[s_idx];
                 let (n1, s1) = scalars[s_idx + 1];
                 s_idx += 2;
-                p_idx += 1;
                 let wv = self.lower_operand(s0);
                 let wv = if n0 { self.neg_operand(wv) } else { wv };
                 let z = self.lower_operand(s1);

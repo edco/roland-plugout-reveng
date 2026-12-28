@@ -2144,6 +2144,7 @@ hreg = 7
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5d"
+policy = "lift_only" # Silicon-verified on DSP0 (2026-12-29): ldb5d/ldb5ds do NOT address fixed [0xa000+imm] when h5 != 0; direct Bank-5 loads/stores must use `ld`/`st`
 [rules.action]
 kind = "map"
 op = "load_direct"
@@ -2156,6 +2157,7 @@ table_stride = 16
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5ds"
+policy = "lift_only" # Silicon-verified on DSP0 (2026-12-29): ldb5ds r0, 8, 0 does NOT write [0xa008]
 [rules.action]
 kind = "map"
 op = "store_direct"

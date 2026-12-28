@@ -61,15 +61,22 @@ LAYOUT_STABILITY_MNEMONICS: frozenset[str] = frozenset()
 # - `min`/`max`/`abs*` sub-pipe (DSP0/DSP5 2026-12-21): at most 1 per cycle.
 # Cross-sub-pipe combinations (`bic|shl1`, `min|shl1`, `f6|shl1`, `f6|min`, `f6|bic`,
 # `3x f6`) all PASS on silicon, including inside 3-B (`BBB*`) bundles.
+# Live-verified DSP4/DSP0 silicon law (2026-12-28..29, Law 32):
+# Unit-B shifters, `cmp`, and `f5` share the same Unit-B sub-pipe: co-issuing
+# `cmp | f5` (`0x1B8`, `0x6C8`) or `cmp | shl` (`0x6C8`) silently drops the
+# second B-slot op on DSP0 silicon. Cap total <= 1 per cycle.
 SHIFTER_MNEMS: frozenset[str] = frozenset(
-    ("shl", "shr", "shrn", "frexp", "shl1", "shr1", "shrn1", "frexp1")
+    ("shl", "shr", "shrn", "frexp", "shl1", "shr1", "shrn1", "frexp1", "cmp", "f5")
 )
 MINMAX_MNEMS: frozenset[str] = frozenset(
     ("min", "max", "minn", "maxn", "absy", "absx", "absxy", "absxf", "absyf", "absxi", "absxif", "absyi", "absyif")
 )
 # Bump whenever class table / per-cycle hardware constraints change so stage
 # cache entries from older scheduler models are never reused.
-SCHED_MODEL_VERSION = 2
+SCHED_MODEL_VERSION = 5
+SFU_MNEMS: frozenset[str] = frozenset(
+    ("expsplit", "recipseed", "sqrtsplit", "log2split", "atanhsplit")
+)
 NUM_REGS = 8
 
 
@@ -144,6 +151,10 @@ def load_certified_classes(isa_path: Path) -> list[CertifiedClass]:
         # (2026-12-28) once Unit-B sub-pipe caps (<=1 shifter, <=1 bic, <=1 minmax)
         # are enforced.
         if a_cnt + m_cnt >= 3:
+            continue
+        # Live-verified DSP0 silicon trap (2026-12-29): `0x6C8` (`BBTTTRR`, legacy
+        # 2026-10-20 entry) silently drops Unit-B slot 2 (`f5` and `shl` in `b04_svf_stereo`).
+        if int(key, 16) == 0x6C8:
             continue
 
         unit_words = a_cnt + b_cnt + 2 * m_cnt + t_cnt + c_cnt
@@ -774,12 +785,20 @@ def _bank_port_cap(bank: int, is_write: bool) -> int:
 def list_schedule_block(
     prob: BlockProblem,
     classes: list[CertifiedClass],
+    _list_mode_override: str | None = None,
 ) -> dict[str, Any]:
     """
     Fast (< 10 ms) critical-path list scheduler + furthest-next-use register
     allocator. Produces a valid schedule JSON usable standalone (`--mode list`)
     or as the warm-start / initial solution for Tier 3 rolling-window CP-SAT.
     """
+    if _list_mode_override is None and _env_str("CPSAT_LIST_MODE", "stereo") == "auto":
+        r_st = list_schedule_block(prob, classes, _list_mode_override="stereo")
+        r_og = list_schedule_block(prob, classes, _list_mode_override="orig")
+        def _rank(r: dict[str, Any]) -> tuple[int, int, int]:
+            ok = 0 if r.get("status") in ("OPTIMAL", "FEASIBLE") else 1
+            return (ok, r.get("cycles") if r.get("cycles") is not None else 10**9, r.get("total_words", 10**9))
+        return r_og if _rank(r_og) < _rank(r_st) else r_st
     n = len(prob.insts)
     if n == 0:
         return {"name": prob.name, "status": "FEASIBLE", "cycles": 0, "total_words": 0, "bundles": [], "value_regs": {}}
@@ -905,7 +924,7 @@ def list_schedule_block(
         # Speedup #4 (CPSAT_LIST_MODE=pair / stereo): group symmetric L/R twin ops
         # so Tier 2 packs stereo pairs on cycle 0. `stereo` additionally uses exact
         # IR-level `StereoSig` soft edges (`exact_delta==0, soft=True`).
-        list_mode = _env_str("CPSAT_LIST_MODE", "stereo")
+        list_mode = _list_mode_override if _list_mode_override is not None else _env_str("CPSAT_LIST_MODE", "stereo")
         if list_mode in ("pair", "stereo"):
             ready_set = set(ready)
             def _pair_key(i: int) -> tuple[Any, ...]:
@@ -962,10 +981,10 @@ def list_schedule_block(
             ):
                 return False
             if any(
-                prob.insts[m].candidates[chosen_cand[m]].mnemonic == "call_if_else"
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic in ("call", "call_if_else")
                 for m in trial_ops
             ) and any(
-                prob.insts[m].candidates[chosen_cand[m]].mnemonic != "call_if_else"
+                prob.insts[m].candidates[chosen_cand[m]].mnemonic not in ("call", "call_if_else")
                 and prob.insts[m].candidates[chosen_cand[m]].unit != "T"
                 for m in trial_ops
             ):
@@ -986,7 +1005,7 @@ def list_schedule_block(
 
             for m in trial_ops:
                 cand = prob.insts[m].candidates[chosen_cand[m]]
-                if cand.mnemonic == "expsplit":
+                if cand.mnemonic in SFU_MNEMS:
                     n_expsplit += 1
                 if cand.mnemonic in MINMAX_MNEMS:
                     n_minmax += 1
@@ -1039,7 +1058,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -1082,7 +1101,7 @@ def list_schedule_block(
         if not cur_ops:
             if ready:
                 # Greedy pressure gating deadlocked; fall back immediately to guaranteed-feasible in-order schedule.
-                return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep)
+                return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep, _list_mode_override)
             noop_cls = next((c for c in classes if c.unit_words == 0 and 0 in c.allowed_body_lengths), classes[0])
             bundles_ops.append((noop_cls, noop_cls.allowed_body_lengths[0], []))
         else:
@@ -1095,7 +1114,7 @@ def list_schedule_block(
             bundles_ops.append((cur_cls, cur_blen, cur_ops))
         t += 1
         if t > n * 4 + 32:
-            return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep)
+            return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep, _list_mode_override)
 
     # Linear-scan register allocation with read-before-write & RMW/fixed/adj affinity.
     solved_regs = _linear_scan_regalloc(prob, chosen_cand, sched_cycle, len(bundles_ops))
@@ -1105,7 +1124,7 @@ def list_schedule_block(
     # Guaranteed-feasible fallback: in-order sequential packing (preserves `sched_export.rs`'s
     # verified `peak_live <= 8` IR order so `_linear_scan_regalloc` always succeeds; Tier 3
     # Rolling-Window CP-SAT then compacts it).
-    return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep)
+    return _inorder_schedule_block(prob, classes, chosen_cand, preds, same_cycle_group, same_cycle_rep, _list_mode_override)
 
 
 def _inorder_schedule_block(
@@ -1115,6 +1134,7 @@ def _inorder_schedule_block(
     preds: list[list[tuple[int, int]]],
     same_cycle_group: dict[int, list[int]],
     same_cycle_rep: dict[int, int],
+    _list_mode_override: str | None = None,
 ) -> dict[str, Any]:
     """
     In-order greedy VLIW packer: packs consecutive independent IR ops into the same
@@ -1204,7 +1224,7 @@ def _inorder_schedule_block(
                 return added - freed
 
             if len(ready_in_win) > 1:
-                _lm = _env_str("CPSAT_LIST_MODE", "stereo")
+                _lm = _list_mode_override if _list_mode_override is not None else _env_str("CPSAT_LIST_MODE", "stereo")
                 if _lm == "stereo":
                     rset_w = set(ready_in_win)
                     def _sk(ci: int) -> tuple[Any, ...]:
@@ -1281,10 +1301,10 @@ def _inorder_schedule_block(
                 ):
                     continue
                 if any(
-                    prob.insts[m].candidates[chosen_cand[m]].mnemonic == "call_if_else"
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic in ("call", "call_if_else")
                     for m in trial_ops
                 ) and any(
-                    prob.insts[m].candidates[chosen_cand[m]].mnemonic != "call_if_else"
+                    prob.insts[m].candidates[chosen_cand[m]].mnemonic not in ("call", "call_if_else")
                     and prob.insts[m].candidates[chosen_cand[m]].unit != "T"
                     for m in trial_ops
                 ):
@@ -1303,7 +1323,7 @@ def _inorder_schedule_block(
                 bank_ports: dict[tuple[int, bool], int] = defaultdict(int)
                 for m in trial_ops:
                     cand = prob.insts[m].candidates[chosen_cand[m]]
-                    if cand.mnemonic == "expsplit":
+                    if cand.mnemonic in SFU_MNEMS:
                         n_expsplit += 1
                     if cand.mnemonic in MINMAX_MNEMS:
                         n_minmax += 1
@@ -1353,7 +1373,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -2282,12 +2302,12 @@ def schedule_block_cpsat(
         if cand.mnemonic == "cond"
     ]
 
-    # Silicon law (DSP0 2026-12-21): at most 1 `expsplit` per cycle.
+    # Silicon law (DSP0 2026-12-21): at most 1 SFU op per cycle.
     expsplit_cands: list[tuple[int, int]] = [
         (i, k)
         for i, inst in enumerate(prob.insts)
         for k, cand in enumerate(inst.candidates)
-        if cand.mnemonic == "expsplit"
+        if cand.mnemonic in SFU_MNEMS
     ]
     # Silicon law (DSP0 2026-12-21, DSP5 2026-12-22): dual-issue `min|min`/`max|max`
     # and `absy|absy` corrupt/zero outputs on silicon, so allow at most 1 per cycle.
@@ -2357,7 +2377,7 @@ def schedule_block_cpsat(
                 jmp_cands.append((i, k, jw))
             if cand.mnemonic in SOLO_CTRL_MNEMS:
                 solo_ctrl_cands.append((i, k))
-            if cand.mnemonic == "call_if_else":
+            if cand.mnemonic in ("call", "call_if_else"):
                 call_if_else_cands.append((i, k))
             if _cand_is_non_r_mac_c(cand):
                 non_r_mac_c_cands.append((i, k))
@@ -2426,7 +2446,8 @@ def schedule_block_cpsat(
             model.Add(sum(solo_terms) == 1).OnlyEnforceIf(has_solo)
             model.Add(sum(solo_terms) == 0).OnlyEnforceIf(has_solo.Not())
             model.Add(sum(all_ops_t) == 1).OnlyEnforceIf(has_solo)
-        # `call_if_else` co-bundles ONLY with T-unit ops (keeps call slots at unit 1 & 2).
+        # `call` and `call_if_else` co-bundle ONLY with T-unit ops (keeps call
+        # slots at unit 1 & 2 so `cond 4, 0, 1` / `cond 4, 1, 2` never shift).
         cie_terms = [exec_cand[i][k][t] for i, k in call_if_else_cands if t in exec_cand[i][k]]
         if cie_terms:
             has_cie = model.NewBoolVar(f"cie_{t}")
@@ -2483,6 +2504,8 @@ def schedule_block_cpsat(
         sf_terms = [exec_cand[i][k][t] for i, k in setflags_cands if t in exec_cand[i][k]]
         if len(hset_terms) > 1:
             model.Add(sum(hset_terms) <= 1)
+        if len(sf_terms) > 1:
+            model.Add(sum(sf_terms) <= 1)
         if hset_terms and sf_terms:
             model.Add(sum(hset_terms) + sum(sf_terms) <= 1)
 
@@ -3777,7 +3800,17 @@ def schedule_block_rolling(
         if res is not None:
             return res
 
-    init = _init_override if _init_override is not None else list_schedule_block(prob, classes)
+    if _init_override is not None:
+        init = _init_override
+    elif _allow_stage_split and len(prob.insts) <= 1500 and "CPSAT_LIST_MODE" not in os.environ:
+        r_st = list_schedule_block(prob, classes, _list_mode_override="stereo")
+        r_og = list_schedule_block(prob, classes, _list_mode_override="orig")
+        def _rank(r: dict[str, Any]) -> tuple[int, int, int]:
+            ok = 0 if r.get("status") in ("OPTIMAL", "FEASIBLE") else 1
+            return (ok, r.get("cycles") if r.get("cycles") is not None else 10**9, r.get("total_words", 10**9))
+        init = r_og if _rank(r_og) < _rank(r_st) else r_st
+    else:
+        init = list_schedule_block(prob, classes)
     if init["status"] not in ("OPTIMAL", "FEASIBLE") or not HAS_ORTOOLS:
         return init
 
@@ -4086,8 +4119,16 @@ def schedule_block_rolling(
         return wins
 
     # Optional per-pass deterministic time schedule (default 2.5,1.5,1.0,0.8; set "" for wall-clock).
+    # For standalone non-stage-split blocks (<= 1500 insts, e.g. k1458_fx), give
+    # pass 0/1 a deeper deterministic budget (adds ~1-2s total) without touching
+    # multi-stage k42 build times.
     det_sched: list[float] | None = None
-    _ds_env = _env_str("CPSAT_DET_SCHEDULE", _DEFAULT_DET_SCHEDULE)
+    _default_ds = (
+        "10.0,6.0,3.0,1.5"
+        if (_allow_stage_split and len(prob.insts) <= 1500)
+        else _DEFAULT_DET_SCHEDULE
+    )
+    _ds_env = _env_str("CPSAT_DET_SCHEDULE", _default_ds)
     if _ds_env:
         try:
             det_sched = [float(x.strip()) for x in _ds_env.split(",") if x.strip()]
@@ -4115,19 +4156,25 @@ def schedule_block_rolling(
             initargs=(classes,),
         )
 
+    # Disjoint parallel windows leave boundary seams after a single pass; ensure
+    # at least 2 passes (with shifted pass 1) when par_pool is active so every
+    # seam is repacked.
+    eff_passes = max(2, max_passes) if (par_pool is not None and max_passes < 2) else max(1, max_passes)
+    eff_sweep = "fwd_shift" if (par_pool is not None and max_passes < 2 and sweep == "fwd") else sweep
+
     try:
-      for p in range(max(1, max_passes)):
+      for p in range(eff_passes):
         before_cycles = len(cur_bundles)
         before_words = sum(b["word_len"] for b in cur_bundles)
         pass_det_time = det_sched[min(p, len(det_sched) - 1)] if det_sched else None
 
-        if sweep == "rev":
+        if eff_sweep == "rev":
             direction = "rev"
             start_off = 0
-        elif sweep == "alt":
+        elif eff_sweep == "alt":
             direction = "fwd" if p % 2 == 0 else "rev"
             start_off = 0
-        elif sweep == "fwd_shift":
+        elif eff_sweep == "fwd_shift":
             direction = "fwd"
             start_off = 0 if p % 2 == 0 else max(1, step // 2)
         else:

@@ -417,8 +417,15 @@ def format_unit_tokens(
     # from the emitted operand list.
     if mnem == "ymacd" and out_regs:
         if len(in_regs) == 3:
-            # visit_inputs order for Op::Ymacd { x, y, d } is [x, y, d]; drop D.
-            in_regs, in_neg = [in_regs[0], in_regs[1]], [in_neg[0], in_neg[1]]
+            # Handle both Op::Ymacd [x, y, d] and Op::Mad [a, b, c] operand orders:
+            # drop the dest_read(D) factor that shares rD.
+            rd = out_regs[0]
+            if in_regs[2] == rd:
+                in_regs, in_neg = [in_regs[0], in_regs[1]], [in_neg[0], in_neg[1]]
+            elif in_regs[0] == rd:
+                in_regs, in_neg = [in_regs[1], in_regs[2]], [in_neg[1], in_neg[2]]
+            else:
+                in_regs, in_neg = [in_regs[0], in_regs[2]], [in_neg[0], in_neg[2]]
         elif len(in_regs) == 2 and "Y" in imms_by_field:
             # dest_read(D) shadowed by an immediate: drop the D factor
             in_regs, in_neg = [in_regs[0]], [in_neg[0]]
@@ -616,25 +623,31 @@ def emit_kernel(
             # (verified: sub(r0=0) -> +0.041656, sub(r0=1) -> +0.000000, sub(no r0) -> +0.023432,
             # WITH NOP -> +0.023432). Insert a 0x0001 delay NOP whenever PC+1 writes
             # a callee-clobbered register.
-            if (
-                not delay_nop
-                and sub_clobbers
-                and calls
-                and bpos + 1 < len(blk_bundles)
-                and blk_bundles[bpos + 1]["ops"]
-            ):
-                clob: set[int] = set()
-                for _c in calls:
-                    if _c.get("kind") == "call" and _c.get("target") in sub_clobbers:
-                        clob.update(sub_clobbers[_c["target"]])
-                if clob:
-                    next_out = {
-                        r
-                        for _o in blk_bundles[bpos + 1]["ops"]
-                        for r in (_o.get("out_regs") or ())
-                    }
-                    if clob & next_out:
-                        delay_nop = True
+            if not delay_nop and calls:
+                next_ops = (
+                    blk_bundles[bpos + 1]["ops"]
+                    if bpos + 1 < len(blk_bundles)
+                    else []
+                )
+                # Never allow a block boundary or control-flow op (jmp/ret/call/cond)
+                # to land in a `call`/`call_if_else` delay slot (PC+1 executes before
+                # the callee runs).
+                _cf_mnems = ("jmp", "jmp_abs", "ret", "call", "call_if_else", "cond")
+                if not next_ops or any(_o.get("mnemonic") in _cf_mnems for _o in next_ops):
+                    delay_nop = True
+                elif sub_clobbers:
+                    clob: set[int] = set()
+                    for _c in calls:
+                        if _c.get("kind") == "call" and _c.get("target") in sub_clobbers:
+                            clob.update(sub_clobbers[_c["target"]])
+                    if clob:
+                        next_out = {
+                            r
+                            for _o in next_ops
+                            for r in (_o.get("out_regs") or ())
+                        }
+                        if clob & next_out:
+                            delay_nop = True
             if text == "__NOP_0001__":
                 entries.append((text, cur_word, pokes, calls, 1, False))
                 cur_word += 1

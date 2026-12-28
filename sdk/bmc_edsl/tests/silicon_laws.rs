@@ -1592,7 +1592,7 @@ fn law30_stb1_70_bank1_h4_emission() {
     );
 
     // Bridge policy + export offer.
-    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
     let r = bridge.rules.iter().find(|r| r.mnemonic == "stb1_70").expect("stb1_70 rule");
     assert_eq!(r.policy, bmc_edsl::bridge::LoweringPolicy::Both, "stb1_70 must stay promoted (T4)");
 
@@ -1845,4 +1845,146 @@ fn law31_shadow_spill_producer() {
     for (d, n) in pending {
         assert_eq!(n, 0, "SAVE of {d} never POPped (register-slot leak):\n{asm_src}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Parallel `select` / multi-`FlagGroup` (`G1..G5`) allocation & scheduling law:
+// - `Sig::gt`/`lt`/`ge`/`le`/`eq`/`ne` allocate `FlagGroup`s round-robin across
+//   `G1..G5` while respecting any groups reserved via `cmp_in`.
+// - Multiple comparisons live simultaneously never clobber each other's flag
+//   group, so parallel `select`s evaluate independently in the interpreter.
+// - The scheduler enforces `n_setflags <= 1` per bundle across all 5 groups.
+// ---------------------------------------------------------------------------
+#[test]
+fn law_parallel_select_multi_flag_group_round_robin() {
+    struct FlagHooks;
+    impl HardwareHooks for FlagHooks {
+        fn eval_cond(&self, cc: bmc_edsl::ir::CondCode, flags: &[FlagLatch; 5]) -> bool {
+            let g = (cc.0 / 4) as usize;
+            if g == 0 || g > 5 {
+                return false;
+            }
+            let f = &flags[g - 1];
+            match cc.0 % 4 {
+                0 => !f.is_zero,
+                1 => !f.is_neg,
+                2 => true,
+                _ => f.is_neg || f.is_zero,
+            }
+        }
+        fn eval_bitwise(&self, _: bmc_edsl::ir::BitOp, _: DspWord, _: DspWord) -> DspWord { DspWord::ZERO }
+        fn eval_bic(&self, _: DspWord, y: DspWord) -> DspWord { y }
+        fn eval_newton1(&self, _: DspWord, _: DspWord, _: DspWord) -> [DspWord; 3] { [DspWord::ZERO; 3] }
+        fn eval_divseed(&self, _: DspWord, _: DspWord) -> [DspWord; 3] { [DspWord::ZERO; 3] }
+        fn eval_recipseed(&self, _: DspWord) -> [DspWord; 3] { [DspWord::ZERO; 3] }
+        fn eval_sqrtsplit(&self, _: DspWord) -> [DspWord; 3] { [DspWord::ZERO; 3] }
+        fn eval_expsplit(&self, _: DspWord) -> [DspWord; 2] { [DspWord::ZERO; 2] }
+        fn eval_log2split(&self, _: DspWord) -> [DspWord; 2] { [DspWord::ZERO; 2] }
+        fn eval_atanhsplit(&self, _: DspWord) -> [DspWord; 3] { [DspWord::ZERO; 3] }
+        fn eval_f5(&self, _: u8, _: u32) -> DspWord { DspWord::ZERO }
+        fn eval_tap(&self, _: DspWord, _: bmc_edsl::ir::TapWidth, _: u8, _: &[DspWord], _: u32) -> [DspWord; 3] {
+            [DspWord::ZERO; 3]
+        }
+        fn eval_opaque(&self, _: &str, _: &[u16], _: &[DspWord], n: usize) -> Vec<DspWord> {
+            vec![DspWord::ZERO; n]
+        }
+    }
+
+    // Reserve G2 via `cmp_in`, then emit 4 auto-allocated comparisons before
+    // any `select` consumes them so all 5 flag groups are live simultaneously.
+    let k = build_kernel("law_parallel_select_g1_g5", |kb| {
+        let a = kb.slot(0x2300).get();
+        let b = kb.slot(0x2301).get();
+        let c = kb.slot(0x2302).get();
+        let d = kb.slot(0x2303).get();
+        let e = kb.slot(0x2304).get();
+
+        // Explicit reservation of FlagGroup::G2: cc = 4*2 + 1 = 9 (`!N`, a >= b).
+        let c_g2 = a.cmp_in(b, FlagGroup::G2, CondCode(9));
+        // Auto-allocated round-robin must skip reserved G2 -> G1, G3, G4, G5.
+        let c_gt = b.gt(c);
+        let c_lt = c.lt(d);
+        let c_ge = d.ge(e);
+        let c_le = e.le(a);
+
+        // Consume all 5 conditions AFTER all 5 comparisons have latched.
+        kb.slot(0x2010).set(select(c_g2, 1.0, -1.0));
+        kb.slot(0x2011).set(select(c_gt, 2.0, -2.0));
+        kb.slot(0x2012).set(select(c_lt, 3.0, -3.0));
+        kb.slot(0x2013).set(select(c_ge, 4.0, -4.0));
+        kb.slot(0x2014).set(select(c_le, 5.0, -5.0));
+    });
+
+    // 1. IR audit: `SetFlags` must allocate G2 (explicit), then G1, G3, G4, G5.
+    let groups: Vec<FlagGroup> = k.blocks[0]
+        .insts
+        .iter()
+        .filter_map(|inst| match inst.op {
+            Op::SetFlags { group, .. } => Some(group),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        vec![FlagGroup::G2, FlagGroup::G1, FlagGroup::G3, FlagGroup::G4, FlagGroup::G5],
+        "round-robin flag allocation must respect `cmp_in` reservation of G2 and use G1,G3,G4,G5"
+    );
+
+    // 2. Interpreter semantics across multiple truth-table vectors: no clobbering.
+    let interp = Interpreter::new(FlagHooks);
+    let cases: [([f64; 5], [f64; 5]); 3] = [
+        // a=0.5, b=0.25, c=0.1, d=0.75, e=0.75
+        // a>=b (T), b>c (T), c<d (T), d>=e (T), e<=a (F)
+        ([0.5, 0.25, 0.1, 0.75, 0.75], [1.0, 2.0, 3.0, 4.0, -5.0]),
+        // a=-0.5, b=0.5, c=0.5, d=0.25, e=0.5
+        // a>=b (F), b>c (F), c<d (F), d>=e (F), e<=a (F)
+        ([-0.5, 0.5, 0.5, 0.25, 0.5], [-1.0, -2.0, -3.0, -4.0, -5.0]),
+        // a=0.25, b=0.25, c=-0.5, d=-0.25, e=-0.5
+        // a>=b (T), b>c (T), c<d (T), d>=e (T), e<=a (T)
+        ([0.25, 0.25, -0.5, -0.25, -0.5], [1.0, 2.0, 3.0, 4.0, 5.0]),
+    ];
+    for (ci, (ins, expected)) in cases.iter().enumerate() {
+        let mut state = MachineState::new(0x0800, 0);
+        for (i, &v) in ins.iter().enumerate() {
+            state.write_mem(MemAddr { bank: MemBank::Bank1, offset: 0x0300 + i as u16 }, w(v));
+        }
+        interp.step(&k, &mut state).expect("parallel select kernel runs");
+        for (i, &exp) in expected.iter().enumerate() {
+            assert_eq!(
+                bank1(&state, 0x0010 + i as u16),
+                w(exp),
+                "case {ci} output {i} mismatch (flag group clobbered?)"
+            );
+        }
+    }
+
+    // 3. Scheduler + emission: schedules cleanly with `n_setflags <= 1` per bundle.
+    let (isa_path, isa, bridge, validated) = load_isa_and_bridge();
+    let exported = export_kernel_bundle(
+        &k, &isa, &bridge, &validated, &ExportConfig::default(), &BTreeMap::new(),
+    )
+    .expect("export parallel select kernel");
+    let emitted = run_py_pipeline("law_parallel_select_g1_g5", &exported, &isa_path, "auto");
+    let asm_src = emitted["asm"].as_str().unwrap();
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sched: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("target/e2e/law_parallel_select_g1_g5.sched.json")).unwrap(),
+    )
+    .unwrap();
+    let mut total_setflags = 0usize;
+    for (bi, bundle) in sched["blocks"][0]["bundles"].as_array().unwrap().iter().enumerate() {
+        let n_setflags = bundle["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["mnemonic"].as_str() == Some("setflags"))
+            .count();
+        assert!(
+            n_setflags <= 1,
+            "bundle {bi} has {n_setflags} setflags ops (hardware law: n_setflags <= 1):\n{asm_src}"
+        );
+        total_setflags += n_setflags;
+    }
+    assert_eq!(total_setflags, 5, "all 5 setflags ops must be scheduled:\n{asm_src}");
 }

@@ -257,6 +257,20 @@ impl Program {
         RegSub2::from_reg_sub(sub)
     }
 
+    /// Define a 2-arg -> 2-ret stereo register-passed subroutine (`r0, r1 -> r0, r1`,
+    /// zero Bank-1 call-frame traffic, exact clobber mask computed automatically).
+    pub fn define_reg_sub_stereo(
+        &mut self,
+        name: &str,
+        body: impl FnOnce(&mut KernelBuilder, crate::stereo::StereoSig) -> crate::stereo::StereoSig,
+    ) -> RegSub {
+        let abi = RegAbi::auto(2, 2);
+        self.define_reg_sub_with_abi(name, abi, SubPlacement::Auto, |k, args| {
+            let out = body(k, crate::stereo::StereoSig::new(args[0], args[1]));
+            vec![out.l(), out.r()]
+        })
+    }
+
     /// Define a register-passed subroutine with an explicit `RegAbi` (inputs, outputs, preserve)
     /// and explicit `SubPlacement` (opt-in stock-matching, e.g. `seg 3` `r3 -> r0` preserving `r4`).
     pub fn define_reg_sub_with_abi(
