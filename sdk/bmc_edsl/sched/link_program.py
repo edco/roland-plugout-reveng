@@ -54,11 +54,14 @@ def _inject_clobbers(bundle: dict[str, Any], sub_clobbers: dict[str, set[int]]) 
             if ct is None and cft is None:
                 new_insts.append(item)
                 continue
-            # Tail jumps (`jmp` family: `tail_call`, `tail_call_if`, back-edges) never
+            # Tail jumps (`jmp` / `jmp_abs`: `tail_call`, `tail_call_if`, back-edges) never
             # return, so no caller value survives them; injecting callee clobbers there
             # over-constrains the caller's register allocation (e.g. the `sec1_clear_word*`
-            # loops writing all of r0..r7 make their callers INFEASIBLE).
-            if meta.get("family") == "jmp":
+            # loops writing all of r0..r7 make their callers INFEASIBLE). Note that
+            # `call` and `call_if_else` also have `meta["family"] == "jmp"`, so we must
+            # distinguish calls from tail jumps by candidate mnemonic.
+            cands = {c.get("mnemonic") for c in item.get("candidates", ())}
+            if not (cands & {"call", "call_if_else"}):
                 new_insts.append(item)
                 continue
             clob: set[int] = set(int(r) for r in item.get("clobber_regs", ()))

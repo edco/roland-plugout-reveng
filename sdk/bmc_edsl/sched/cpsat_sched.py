@@ -234,6 +234,11 @@ class BlockProblem:
     # `BlockProblemJson.fill_delay_slots`); passed through to the schedule so
     # `emit_asm` suppresses the synthesized delay-slot NOP.
     fill_delay_slots: bool = False
+    # Callee-clobbered registers from a `call`/`call_if_else` in the bundle
+    # immediately preceding cycle 0 of this stage/window (Law 31: cycle 0 is
+    # PC+1, so any write to these registers at cycle 0 is overwritten by the
+    # callee).
+    entry_clobbers: tuple[int, ...] = ()
 
 
 def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
@@ -1495,36 +1500,6 @@ def _linear_scan_regalloc(
                 return None
             group_pin[root] = pin
 
-    reg_of: dict[int, int] = {}
-    reg_intervals: list[list[tuple[int, int]]] = [[] for _ in range(NUM_REGS)]
-    reg_windows: list[list[tuple[int, int, int]]] = [[] for _ in range(NUM_REGS)]
-
-    # Seed callee clobber intervals `[c, c + 1)` on clobbered registers not written as call outputs.
-    for i, inst in enumerate(prob.insts):
-        if not inst.clobber_regs:
-            continue
-        c = sched_cycle[i]
-        cand = inst.candidates[chosen_cand[i]]
-        out_set = set(inst.outputs)
-        out_fixed = {
-            allowed[0]
-            for v, allowed in cand.fixed_regs
-            if v in out_set and len(allowed) == 1
-        }
-        for r in inst.clobber_regs:
-            if 0 <= r < NUM_REGS and r not in out_fixed:
-                reg_intervals[r].append((c, c + 1))
-
-    def seg_conflict(r: int, segs: list[tuple[int, int]]) -> bool:
-        # Half-open overlap between ANY candidate segment and ANY interval
-        # already on r (no single-span `end <= start` expiry: a shadow group's
-        # occupancy is disjoint segments and the borrower lives in its hole).
-        return any(
-            not (e <= os_ or oe <= s)
-            for s, e in segs
-            for os_, oe in reg_intervals[r]
-        )
-
     # Assign pinned and single-register-constrained (`fixed_regs`) groups first, then chronological.
     order = sorted(
         groups.keys(),
@@ -1534,30 +1509,72 @@ def _linear_scan_regalloc(
             g,
         ),
     )
-    for g in order:
-        segs = group_segments[g]
-        wins = group_windows[g]
-        if g in group_pin:
-            r = group_pin[g]
-            if seg_conflict(r, segs) or _f6_window_law_ok(reg_windows[r] + wins):
-                return None
-            chosen = r
-        else:
-            allowed = sorted(group_allowed[g])
-            chosen = next(
-                (r for r in allowed
-                 if not seg_conflict(r, segs)
-                 and _f6_window_law_ok(reg_windows[r] + wins) is None),
-                None,
-            )
-            if chosen is None:
-                return None
-        for v in groups[g]:
-            reg_of[v] = chosen
-        reg_intervals[chosen].extend(segs)
-        reg_windows[chosen].extend(wins)
 
-    return reg_of
+    def _run_greedy(clobber_span: int, include_entry: bool) -> dict[int, int] | None:
+        reg_of: dict[int, int] = {}
+        reg_intervals: list[list[tuple[int, int]]] = [[] for _ in range(NUM_REGS)]
+        reg_windows: list[list[tuple[int, int, int]]] = [[] for _ in range(NUM_REGS)]
+
+        if include_entry:
+            for r in prob.entry_clobbers:
+                if 0 <= r < NUM_REGS:
+                    reg_intervals[r].append((0, 1))
+
+        # Seed callee clobber intervals `[c, c + clobber_span)` on clobbered registers not written as call outputs.
+        # `clobber_span == 2` also covers Law 31 PC+1 delay-slot writes `[c + 1, c + 2)`.
+        for i, inst in enumerate(prob.insts):
+            if not inst.clobber_regs:
+                continue
+            c = sched_cycle[i]
+            cand = inst.candidates[chosen_cand[i]]
+            out_set = set(inst.outputs)
+            out_fixed = {
+                allowed[0]
+                for v, allowed in cand.fixed_regs
+                if v in out_set and len(allowed) == 1
+            }
+            for r in inst.clobber_regs:
+                if 0 <= r < NUM_REGS and r not in out_fixed:
+                    reg_intervals[r].append((c, c + clobber_span))
+
+        def seg_conflict(r: int, segs: list[tuple[int, int]]) -> bool:
+            # Half-open overlap between ANY candidate segment and ANY interval
+            # already on r (no single-span `end <= start` expiry: a shadow group's
+            # occupancy is disjoint segments and the borrower lives in its hole).
+            return any(
+                not (e <= os_ or oe <= s)
+                for s, e in segs
+                for os_, oe in reg_intervals[r]
+            )
+
+        for g in order:
+            segs = group_segments[g]
+            wins = group_windows[g]
+            if g in group_pin:
+                r = group_pin[g]
+                if seg_conflict(r, segs) or _f6_window_law_ok(reg_windows[r] + wins):
+                    return None
+                chosen = r
+            else:
+                allowed = sorted(group_allowed[g])
+                chosen = next(
+                    (r for r in allowed
+                     if not seg_conflict(r, segs)
+                     and _f6_window_law_ok(reg_windows[r] + wins) is None),
+                    None,
+                )
+                if chosen is None:
+                    return None
+            for v in groups[g]:
+                reg_of[v] = chosen
+            reg_intervals[chosen].extend(segs)
+            reg_windows[chosen].extend(wins)
+        return reg_of
+
+    res = _run_greedy(clobber_span=2, include_entry=True)
+    if res is None and (prob.entry_clobbers or any(inst.clobber_regs for inst in prob.insts)):
+        res = _run_greedy(clobber_span=1, include_entry=False)
+    return res
 
 
 # =============================================================================
@@ -1593,7 +1610,7 @@ def _prune_problem_candidates(prob: BlockProblem) -> BlockProblem:
         for c in inst.candidates:
             key = (
                 c.mnemonic, c.unit, c.uses_ref, c.imm_byte_sizes,
-                c.latency, c.rmw_pairs, c.fixed_regs, c.adj_regs, c.forbidden,
+                c.latency, c.rmw_pairs, c.fixed_regs, c.adj_regs, c.forbidden, c.f6_y,
             )
             if key in seen_keys:
                 changed = True
@@ -1621,6 +1638,7 @@ def _prune_problem_candidates(prob: BlockProblem) -> BlockProblem:
                 mul_units=inst.mul_units,
                 origin_bundle=inst.origin_bundle,
                 origin_regs=inst.origin_regs,
+                clobber_regs=inst.clobber_regs,
             ))
         else:
             new_insts.append(inst)
@@ -1637,6 +1655,7 @@ def _prune_problem_candidates(prob: BlockProblem) -> BlockProblem:
         forbidden_regs=prob.forbidden_regs,
         stock_cycles=prob.stock_cycles,
         fill_delay_slots=prob.fill_delay_slots,
+        entry_clobbers=prob.entry_clobbers,
     )
 
 
@@ -2010,9 +2029,16 @@ def schedule_block_cpsat(
             iv = model.NewOptionalIntervalVar(start_v, size_v, end_v, ir[r], f"iv_{v}_{r}")
             intervals_by_reg[r].append(iv)
 
-    # Callee clobber intervals: block values live across a register-ABI call from using
-    # any register clobbered by the callee (while allowing inputs consumed AT `cycle[i]`
-    # and outputs defined AT `cycle[i]`).
+    # Callee clobber intervals: block values live across a register-ABI call AND
+    # values written in the PC+1 delay slot (Law 31: PC+1 executes before the
+    # callee completes, so any write to a callee-clobbered register at PC+1 is
+    # overwritten). Half-open `[cycle[i], cycle[i] + 2)` allows inputs consumed
+    # at `cycle[i]`, blocks values live across `cycle[i]` or defined at
+    # `cycle[i]` / `cycle[i]+1`, and frees the register again at `cycle[i] + 2`.
+    for r in prob.entry_clobbers:
+        if 0 <= r < NUM_REGS:
+            iv = model.NewFixedSizeIntervalVar(0, 1, f"entry_clob_{r}")
+            intervals_by_reg[r].append(iv)
     for i, inst in enumerate(prob.insts):
         if not inst.clobber_regs:
             continue
@@ -2024,7 +2050,7 @@ def schedule_block_cpsat(
         }
         for r in inst.clobber_regs:
             if 0 <= r < NUM_REGS and r not in out_fixed:
-                iv = model.NewFixedSizeIntervalVar(cycle[i], 1, f"clob_{i}_{r}")
+                iv = model.NewFixedSizeIntervalVar(cycle[i], 2, f"clob_{i}_{r}")
                 intervals_by_reg[r].append(iv)
 
     for r in range(NUM_REGS):
@@ -2739,8 +2765,9 @@ def _normalize_stage_problem(
                 latency=c.latency,
                 rmw_pairs=tuple((_mv(iv), _mv(ov)) for iv, ov in c.rmw_pairs),
                 fixed_regs=tuple((_mv(fv), regs) for fv, regs in c.fixed_regs),
-                adj_regs=tuple((_mv(v0), _mv(v1)) for v0, v1 in c.adj_regs),
+                adj_regs=tuple((_mv(a[0]), _mv(a[1]), a[2]) for a in c.adj_regs),
                 forbidden=c.forbidden,
+                f6_y=c.f6_y,
             )
             for c in inst.candidates
         ]
@@ -2756,6 +2783,7 @@ def _normalize_stage_problem(
             mul_units=inst.mul_units,
             origin_bundle=inst.origin_bundle,
             origin_regs={_mv(v): r for v, r in inst.origin_regs.items()} if inst.origin_regs else {},
+            clobber_regs=inst.clobber_regs,
         ))
     norm_deps = [
         DepEdge(
@@ -2779,6 +2807,7 @@ def _normalize_stage_problem(
         forbidden_regs=sub_prob.forbidden_regs,
         stock_cycles=sub_prob.stock_cycles,
         fill_delay_slots=sub_prob.fill_delay_slots,
+        entry_clobbers=sub_prob.entry_clobbers,
     )
     return norm_prob, rev_iid, rev_vid
 
@@ -2821,6 +2850,11 @@ def _stage_cache_key(norm_prob: BlockProblem, cfg: dict[str, Any]) -> str:
         "pinned": sorted(norm_prob.pinned_regs.items()),
         "cfg": cfg,
     }
+    clobs = [(i.inst_id, list(i.clobber_regs)) for i in norm_prob.insts if i.clobber_regs]
+    if clobs:
+        payload["clobber_regs"] = clobs
+    if norm_prob.entry_clobbers:
+        payload["entry_clobbers"] = list(norm_prob.entry_clobbers)
     h.update(json.dumps(payload, sort_keys=True).encode("utf-8"))
     return h.hexdigest()[:16]
 
@@ -2924,6 +2958,24 @@ def _schedule_block_stage_split(
         s_def = {v for inst in s_insts for v in inst.outputs}
         s_in = sorted({v for inst in s_insts for v in inst.inputs if v not in s_def})
         s_out = sorted({v for v in s_def if v in prob.live_out})
+        if s_idx == 0:
+            s_entry_clob = prob.entry_clobbers
+        else:
+            ec: set[int] = set()
+            for o in init["bundles"][c0 - 1]["ops"]:
+                pinst = id_to_inst[o["inst_id"]]
+                if not pinst.clobber_regs:
+                    continue
+                out_set = set(pinst.outputs)
+                out_fixed = {
+                    allowed[0]
+                    for v, allowed in pinst.candidates[0].fixed_regs
+                    if v in out_set and len(allowed) == 1
+                }
+                for r in pinst.clobber_regs:
+                    if 0 <= r < NUM_REGS and r not in out_fixed:
+                        ec.add(r)
+            s_entry_clob = tuple(sorted(ec))
         stage_probs.append((BlockProblem(
             name=f"{prob.name}_stg{s_idx}",
             num_values=prob.num_values,
@@ -2933,6 +2985,7 @@ def _schedule_block_stage_split(
             live_out=s_out,
             pinned_regs={v: r for v, r in prob.pinned_regs.items() if v in s_in or v in s_out or v in s_def},
             stock_cycles=c1 - c0,
+            entry_clobbers=s_entry_clob,
         ), c0, c1))
 
     cache_dir = os.environ.get("CPSAT_STAGE_CACHE")
@@ -3282,6 +3335,26 @@ def schedule_block_rolling(
                         else:
                             win_allowed[vv] = sorted(free)
 
+        if win_start == 0:
+            win_ec = set(prob.entry_clobbers)
+        else:
+            win_ec = set()
+            for o in cur_bundles[win_start - 1]["ops"]:
+                pinst = prob.insts[id_to_idx[o["inst_id"]]]
+                if not pinst.clobber_regs:
+                    continue
+                out_set = set(pinst.outputs)
+                out_fixed = {
+                    allowed[0]
+                    for v, allowed in pinst.candidates[0].fixed_regs
+                    if v in out_set and len(allowed) == 1
+                }
+                for r in pinst.clobber_regs:
+                    if 0 <= r < NUM_REGS and r not in out_fixed:
+                        win_ec.add(r)
+        pinned_in_regs = {pinned[v] for v in win_live_in if v in pinned}
+        win_entry_clob = tuple(sorted(win_ec - pinned_in_regs))
+
         sub_prob = BlockProblem(
             name=f"{prob.name}_w{win_start}_{win_end}",
             num_values=prob.num_values,
@@ -3291,6 +3364,7 @@ def schedule_block_rolling(
             live_out=sorted(win_live_out),
             pinned_regs=pinned,
             stock_cycles=old_len,
+            entry_clobbers=win_entry_clob,
         )
         return sub_prob, win_orig_cycle, win_allowed, old_len
 
