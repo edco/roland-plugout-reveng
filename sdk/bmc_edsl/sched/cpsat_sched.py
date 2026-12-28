@@ -889,7 +889,28 @@ def list_schedule_block(
                 ready.append(i)
 
         # When register pressure is high, prioritize ops that free registers; otherwise critical path.
-        if len(live_vals) >= NUM_REGS - 2:
+        # Speedup #4 (CPSAT_LIST_MODE=pair): group symmetric L/R twin ops (same mnemonic,
+        # same height, same unit/bank) together so Tier 2 packs stereo pairs on cycle 0.
+        if os.environ.get("CPSAT_LIST_MODE") == "pair":
+            def _pair_key(i: int) -> tuple[Any, ...]:
+                c = prob.insts[i].candidates[chosen_cand[i]]
+                is_am = 0 if c.unit in ("A", "M") else 1
+                return (
+                    is_am,
+                    c.mnemonic,
+                    prob.insts[i].mem_bank if prob.insts[i].mem_bank is not None else -1,
+                    1 if prob.insts[i].mem_is_write else 0,
+                )
+            if len(live_vals) >= NUM_REGS - 2:
+                ready.sort(key=lambda i: (
+                    _delta_live([i] + same_cycle_group.get(i, []), live_vals, rem_uses)[1],
+                    -height[i],
+                    _pair_key(i),
+                    i,
+                ))
+            else:
+                ready.sort(key=lambda i: (-height[i], _pair_key(i), i))
+        elif len(live_vals) >= NUM_REGS - 2:
             ready.sort(key=lambda i: (_delta_live([i] + same_cycle_group.get(i, []), live_vals, rem_uses)[1], -height[i], i))
         else:
             ready.sort(key=lambda i: (-height[i], i))
@@ -1131,7 +1152,35 @@ def _inorder_schedule_block(
                 return added - freed
 
             if len(ready_in_win) > 1:
-                ready_in_win.sort(key=lambda ci: (0 if _net_delta(ci) <= 0 else 1, ci))
+                _lm = os.environ.get("CPSAT_LIST_MODE", "orig")
+                if _lm == "pair":
+                    def _pk(ci: int) -> tuple[Any, ...]:
+                        c = prob.insts[ci].candidates[chosen_cand[ci]]
+                        is_am = 0 if c.unit in ("A", "M") else 1
+                        return (
+                            0 if _net_delta(ci) <= 0 else 1,
+                            is_am,
+                            c.mnemonic,
+                            prob.insts[ci].mem_bank if prob.insts[ci].mem_bank is not None else -1,
+                            ci,
+                        )
+                    ready_in_win.sort(key=_pk)
+                elif _lm == "am_first":
+                    ready_in_win.sort(key=lambda ci: (
+                        0 if prob.insts[ci].candidates[chosen_cand[ci]].unit in ("A", "M") else 1,
+                        0 if _net_delta(ci) <= 0 else 1,
+                        prob.insts[ci].candidates[chosen_cand[ci]].mnemonic,
+                        ci,
+                    ))
+                elif _lm == "cp_pair":
+                    ready_in_win.sort(key=lambda ci: (
+                        0 if _net_delta(ci) <= 0 else 1,
+                        0 if prob.insts[ci].candidates[chosen_cand[ci]].unit in ("A", "M") else 1,
+                        prob.insts[ci].candidates[chosen_cand[ci]].mnemonic,
+                        ci,
+                    ))
+                else:
+                    ready_in_win.sort(key=lambda ci: (0 if _net_delta(ci) <= 0 else 1, ci))
 
             cur_ops: list[int] = []
             cur_cls: CertifiedClass | None = None
@@ -1516,9 +1565,167 @@ def _linear_scan_regalloc(
 # =============================================================================
 
 def _default_num_workers() -> int | None:
-    """Leave OR-Tools default unset when CPU count is unknown or < 4; else leave 2 cores free."""
+    """Leave OR-Tools default unset when CPU count is unknown or < 4; else leave 2 cores free.
+    Honors `CPSAT_WIN_WORKERS` when set (used by parallel-seed / parallel-window sweeps).
+    """
+    env_w = os.environ.get("CPSAT_WIN_WORKERS")
+    if env_w:
+        try:
+            w = int(env_w)
+            if w > 0:
+                return w
+        except ValueError:
+            pass
     count = os.cpu_count()
     return count - 2 if count is not None and count >= 4 else None
+
+
+def _prune_problem_candidates(prob: BlockProblem) -> BlockProblem:
+    """Deduplicate identical candidates and drop LAYOUT_STABILITY_MNEMONICS when
+    a non-penalized alternative exists (cuts exec_cand booleans without changing
+    preferred encodings).
+    """
+    new_insts: list[InstNode] = []
+    changed = False
+    for inst in prob.insts:
+        seen_keys: set[tuple[Any, ...]] = set()
+        deduped: list[Candidate] = []
+        for c in inst.candidates:
+            key = (
+                c.mnemonic, c.unit, c.uses_ref, c.imm_byte_sizes,
+                c.latency, c.rmw_pairs, c.fixed_regs, c.adj_regs, c.forbidden,
+            )
+            if key in seen_keys:
+                changed = True
+                continue
+            seen_keys.add(key)
+            deduped.append(c)
+        non_stab = [c for c in deduped if c.mnemonic not in LAYOUT_STABILITY_MNEMONICS]
+        if non_stab and len(non_stab) < len(deduped):
+            deduped = non_stab
+            changed = True
+        non_fb = [c for c in deduped if not c.forbidden]
+        if non_fb and len(non_fb) < len(deduped):
+            deduped = non_fb
+            changed = True
+        if len(deduped) != len(inst.candidates):
+            new_insts.append(InstNode(
+                inst_id=inst.inst_id,
+                inputs=inst.inputs,
+                outputs=inst.outputs,
+                candidates=deduped,
+                cond_cc=inst.cond_cc,
+                cond_negate=inst.cond_negate,
+                mem_bank=inst.mem_bank,
+                mem_is_write=inst.mem_is_write,
+                mul_units=inst.mul_units,
+                origin_bundle=inst.origin_bundle,
+                origin_regs=inst.origin_regs,
+            ))
+        else:
+            new_insts.append(inst)
+    if not changed:
+        return prob
+    return BlockProblem(
+        name=prob.name,
+        num_values=prob.num_values,
+        insts=new_insts,
+        deps=prob.deps,
+        live_in=prob.live_in,
+        live_out=prob.live_out,
+        pinned_regs=prob.pinned_regs,
+        forbidden_regs=prob.forbidden_regs,
+        stock_cycles=prob.stock_cycles,
+        fill_delay_slots=prob.fill_delay_slots,
+    )
+
+
+def _filter_classes_for_problem(
+    prob: BlockProblem,
+    classes: list[CertifiedClass],
+) -> list[CertifiedClass]:
+    """Keep only ISA classes whose caps are non-zero solely on units that can
+    actually execute in `prob` (shrinks AddAllowedAssignments up to 5x on A/M/T windows).
+    """
+    max_u = [0, 0, 0, 0, 0]  # A, B, M, T, C
+    has_cond = False
+    for inst in prob.insts:
+        if inst.cond_cc is not None:
+            has_cond = True
+        present = {c.unit for c in inst.candidates}
+        for u_idx, u in enumerate(UNITS):
+            if u in present:
+                if u == "C":
+                    w = max(_ctrl_c_weight(c.mnemonic) for c in inst.candidates if c.unit == "C")
+                    max_u[u_idx] += w
+                else:
+                    max_u[u_idx] += 1
+    if has_cond:
+        # Each predicated op can require at most 1 cond word in C.
+        max_u[4] += sum(1 for inst in prob.insts if inst.cond_cc is not None)
+    filtered = [
+        cls for cls in classes
+        if all(cls.caps[j] <= max_u[j] for j in range(5))
+    ]
+    return filtered if filtered else classes
+
+
+def _window_lower_bound(win_insts: list[InstNode], win_deps: list[DepEdge]) -> int:
+    """Compute a sound cycle lower bound for a rolling window:
+    max(ceil(mul_units/2), ceil(A+M_forced/2), ceil(max_bank_rw/2), crit_path_len).
+    """
+    import math
+    if not win_insts:
+        return 0
+    mul_sum = sum(inst.mul_units for inst in win_insts)
+    am_forced = sum(
+        1 for inst in win_insts
+        if all(c.unit in ("A", "M") for c in inst.candidates)
+    )
+    bank_rw: dict[tuple[int, bool], int] = defaultdict(int)
+    for inst in win_insts:
+        if inst.mem_bank is not None:
+            bank_rw[(inst.mem_bank, inst.mem_is_write)] += 1
+    bank_lb = max(
+        (math.ceil(cnt / _bank_port_cap(b, wr)) for (b, wr), cnt in bank_rw.items()),
+        default=1,
+    )
+    # Longest dependency chain (unit-lower-bound DAG DP).
+    id_to_i = {inst.inst_id: i for i, inst in enumerate(win_insts)}
+    succs: list[list[tuple[int, int]]] = [[] for _ in range(len(win_insts))]
+    val_def: dict[int, int] = {}
+    for i, inst in enumerate(win_insts):
+        for v in inst.outputs:
+            val_def[v] = i
+    for i, inst in enumerate(win_insts):
+        min_lat = 1 + min(c.latency for c in inst.candidates)
+        for v in inst.inputs:
+            if v in val_def:
+                d = val_def[v]
+                d_lat = 1 + min(c.latency for c in win_insts[d].candidates)
+                succs[d].append((i, d_lat))
+    for dep in win_deps:
+        if dep.soft:
+            continue
+        s = id_to_i.get(dep.src_inst)
+        d = id_to_i.get(dep.dst_inst)
+        if s is None or d is None:
+            continue
+        w = dep.exact_delta if dep.exact_delta is not None else dep.min_delta
+        if w > 0:
+            succs[s].append((d, w))
+    height = [1] * len(win_insts)
+    for _ in range(len(win_insts)):
+        changed = False
+        for u in range(len(win_insts)):
+            for v, w in succs[u]:
+                if height[u] < height[v] + w:
+                    height[u] = height[v] + w
+                    changed = True
+        if not changed:
+            break
+    crit_lb = max(height, default=1)
+    return max(1, math.ceil(mul_sum / 2), math.ceil(am_forced / 2), bank_lb, crit_lb)
 
 
 def _forbidden_mnemonics(prob: BlockProblem) -> set[str]:
@@ -1566,6 +1773,12 @@ def schedule_block_cpsat(
 ) -> dict[str, Any]:
     if not HAS_ORTOOLS:
         raise RuntimeError("ortools is not installed; run with --mode list or install ortools")
+
+    # Speedup #5 (CPSAT_PRUNE=1 / CPSAT_PRUNE_CANDS=1 / CPSAT_PRUNE_CLASSES=1)
+    if os.environ.get("CPSAT_PRUNE") == "1" or os.environ.get("CPSAT_PRUNE_CANDS") == "1":
+        prob = _prune_problem_candidates(prob)
+    if os.environ.get("CPSAT_PRUNE") == "1" or os.environ.get("CPSAT_PRUNE_CLASSES") == "1":
+        classes = _filter_classes_for_problem(prob, classes)
 
     n_insts = len(prob.insts)
     if n_insts == 0:
@@ -2242,10 +2455,34 @@ def schedule_block_cpsat(
         model.Minimize(makespan * 4096 + total_words + stab)
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = time_limit_s
+    det_time_env = os.environ.get("CPSAT_DET_TIME")
+    det_time: float | None = None
+    if det_time_env:
+        try:
+            v = float(det_time_env)
+            if v > 0:
+                det_time = v
+        except ValueError:
+            pass
     effective_workers = num_workers if num_workers is not None else _default_num_workers()
     if effective_workers is not None:
         solver.parameters.num_search_workers = effective_workers
+    if det_time is not None:
+        # Deterministic mode: bound by OR-Tools internal work ticks, NOT wall clock,
+        # so CPU load / machine speed cannot change the resulting schedule.
+        solver.parameters.max_deterministic_time = det_time
+        if effective_workers is not None and effective_workers > 1:
+            solver.parameters.interleave_search = True
+    else:
+        solver.parameters.max_time_in_seconds = time_limit_s
+        if os.environ.get("CPSAT_INTERLEAVE") == "1" and effective_workers is not None and effective_workers > 1:
+            solver.parameters.interleave_search = True
+    ll_env = os.environ.get("CPSAT_LIN_LEVEL")
+    if ll_env is not None and ll_env != "":
+        solver.parameters.linearization_level = int(ll_env)
+    pl_env = os.environ.get("CPSAT_PROBING_LEVEL")
+    if pl_env is not None and pl_env != "":
+        solver.parameters.cp_model_probing_level = int(pl_env)
     if random_seed is not None:
         solver.parameters.random_seed = random_seed
 
@@ -2419,6 +2656,409 @@ def _apply_boundary_renames(
     return out_bundles, eff_reg
 
 
+_PAR_WIN_CLASSES: list[CertifiedClass] = []
+
+
+def _init_par_pool(classes: list[CertifiedClass]) -> None:
+    global _PAR_WIN_CLASSES
+    _PAR_WIN_CLASSES = classes
+
+
+def _run_par_window_worker(task: tuple[Any, ...]) -> tuple[int, int, dict[str, Any] | None]:
+    (
+        ws, we, sub_prob, win_orig_cycle, win_allowed, old_len,
+        window_time_s, w_workers, random_seed, pin_weight, forbid_mnemonics,
+        win_regs, pass_det_time,
+    ) = task
+    old_dt = os.environ.get("CPSAT_DET_TIME")
+    if pass_det_time is not None:
+        os.environ["CPSAT_DET_TIME"] = str(pass_det_time)
+    try:
+        sub_res = schedule_block_cpsat(
+            sub_prob,
+            _PAR_WIN_CLASSES,
+            time_limit_s=window_time_s,
+            num_workers=w_workers,
+            random_seed=random_seed,
+            max_cycles=old_len,
+            strict_no_regression=True,
+            warm_start=(win_orig_cycle, win_regs),
+            allowed_regs=win_allowed,
+            pin_weight=pin_weight,
+            forbid_mnemonics=forbid_mnemonics,
+            allow_boundary_splits=True,
+        )
+    finally:
+        if pass_det_time is not None:
+            if old_dt is None:
+                os.environ.pop("CPSAT_DET_TIME", None)
+            else:
+                os.environ["CPSAT_DET_TIME"] = old_dt
+    return ws, we, sub_res
+
+
+_STAGE_SPLIT_CTX: dict[str, Any] = {}
+
+
+def _normalize_stage_problem(
+    sub_prob: BlockProblem,
+) -> tuple[BlockProblem, dict[int, int], dict[int, int]]:
+    """Remap stage-local inst_ids and SSA value IDs to 0..N-1 so edits in
+    earlier stages that shift global IDs do not bust downstream stage caches.
+    Returns `(norm_prob, rev_iid_map, rev_vid_map)`.
+    """
+    iid_map: dict[int, int] = {}
+    rev_iid: dict[int, int] = {}
+    for k, inst in enumerate(sub_prob.insts):
+        iid_map[inst.inst_id] = k
+        rev_iid[k] = inst.inst_id
+
+    vid_map: dict[int, int] = {}
+    rev_vid: dict[int, int] = {}
+
+    def _mv(v: int) -> int:
+        nv = vid_map.get(v)
+        if nv is None:
+            nv = len(vid_map)
+            vid_map[v] = nv
+            rev_vid[nv] = v
+        return nv
+
+    for v in sub_prob.live_in:
+        _mv(v)
+    norm_insts: list[InstNode] = []
+    for inst in sub_prob.insts:
+        n_in = [_mv(v) for v in inst.inputs]
+        n_out = [_mv(v) for v in inst.outputs]
+        norm_cands = [
+            Candidate(
+                mnemonic=c.mnemonic,
+                unit=c.unit,
+                uses_ref=c.uses_ref,
+                imm_byte_sizes=c.imm_byte_sizes,
+                latency=c.latency,
+                rmw_pairs=tuple((_mv(iv), _mv(ov)) for iv, ov in c.rmw_pairs),
+                fixed_regs=tuple((_mv(fv), regs) for fv, regs in c.fixed_regs),
+                adj_regs=tuple((_mv(v0), _mv(v1)) for v0, v1 in c.adj_regs),
+                forbidden=c.forbidden,
+            )
+            for c in inst.candidates
+        ]
+        norm_insts.append(InstNode(
+            inst_id=iid_map[inst.inst_id],
+            inputs=n_in,
+            outputs=n_out,
+            candidates=norm_cands,
+            cond_cc=inst.cond_cc,
+            cond_negate=inst.cond_negate,
+            mem_bank=inst.mem_bank,
+            mem_is_write=inst.mem_is_write,
+            mul_units=inst.mul_units,
+            origin_bundle=inst.origin_bundle,
+            origin_regs={_mv(v): r for v, r in inst.origin_regs.items()} if inst.origin_regs else {},
+        ))
+    norm_deps = [
+        DepEdge(
+            src_inst=iid_map[d.src_inst],
+            dst_inst=iid_map[d.dst_inst],
+            min_delta=d.min_delta,
+            exact_delta=d.exact_delta,
+            soft=d.soft,
+        )
+        for d in sub_prob.deps
+        if d.src_inst in iid_map and d.dst_inst in iid_map
+    ]
+    norm_prob = BlockProblem(
+        name="stage_norm",
+        num_values=len(vid_map),
+        insts=norm_insts,
+        deps=norm_deps,
+        live_in=[_mv(v) for v in sub_prob.live_in],
+        live_out=[_mv(v) for v in sub_prob.live_out],
+        pinned_regs={_mv(v): r for v, r in sub_prob.pinned_regs.items() if v in vid_map},
+        forbidden_regs=sub_prob.forbidden_regs,
+        stock_cycles=sub_prob.stock_cycles,
+        fill_delay_slots=sub_prob.fill_delay_slots,
+    )
+    return norm_prob, rev_iid, rev_vid
+
+
+def _denormalize_stage_result(
+    res: dict[str, Any],
+    rev_iid: dict[int, int],
+    rev_vid: dict[int, int],
+) -> dict[str, Any]:
+    out = dict(res)
+    new_bundles = []
+    for b in res.get("bundles", ()):
+        nb = dict(b)
+        nb["ops"] = [
+            {**o, "inst_id": rev_iid[o["inst_id"]]}
+            for o in b["ops"]
+        ]
+        new_bundles.append(nb)
+    out["bundles"] = new_bundles
+    raw_regs = res.get("value_regs", {})
+    out["value_regs"] = {rev_vid[int(k)]: v for k, v in raw_regs.items() if int(k) in rev_vid}
+    return out
+
+
+def _stage_cache_key(norm_prob: BlockProblem, cfg: dict[str, Any]) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    payload = {
+        "insts": [
+            (
+                i.inst_id, i.inputs, i.outputs,
+                [(c.mnemonic, c.unit, c.uses_ref, c.imm_byte_sizes, c.latency, c.forbidden) for c in i.candidates],
+                i.cond_cc, i.cond_negate, i.mem_bank, i.mem_is_write, i.mul_units,
+            )
+            for i in norm_prob.insts
+        ],
+        "deps": [(d.src_inst, d.dst_inst, d.min_delta, d.exact_delta, d.soft) for d in norm_prob.deps],
+        "live_in": norm_prob.live_in,
+        "live_out": norm_prob.live_out,
+        "pinned": sorted(norm_prob.pinned_regs.items()),
+        "cfg": cfg,
+    }
+    h.update(json.dumps(payload, sort_keys=True).encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def _run_stage_worker(
+    item: tuple[int, BlockProblem, dict[str, Any], dict[int, int], dict[int, int], str | None]
+) -> tuple[int, dict[str, Any]]:
+    idx, norm_prob, norm_init, rev_iid, rev_vid, cache_path = item
+    if cache_path and Path(cache_path).exists():
+        try:
+            cached = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+            return idx, _denormalize_stage_result(cached, rev_iid, rev_vid)
+        except Exception:
+            pass
+    ctx = _STAGE_SPLIT_CTX
+    res = schedule_block_rolling(
+        norm_prob,
+        ctx["classes"],
+        window_cycles=ctx["window_cycles"],
+        overlap_cycles=ctx["overlap_cycles"],
+        max_window_ops=ctx["max_window_ops"],
+        window_time_s=ctx["window_time_s"],
+        num_workers=ctx["stage_workers"],
+        random_seed=ctx["random_seed"],
+        max_passes=ctx["max_passes"],
+        sweep=ctx["sweep"],
+        relax_boundary=ctx["relax_boundary"],
+        pin_weight=ctx["pin_weight"],
+        forbid_mnemonics=ctx["forbid_mnemonics"],
+        _allow_stage_split=False,
+        _init_override=norm_init,
+    )
+    if cache_path and res.get("status") in ("OPTIMAL", "FEASIBLE"):
+        Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(cache_path + f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(res), encoding="utf-8")
+        tmp.replace(Path(cache_path))
+    return idx, _denormalize_stage_result(res, rev_iid, rev_vid)
+
+
+def _schedule_block_stage_split(
+    prob: BlockProblem,
+    classes: list[CertifiedClass],
+    window_cycles: int,
+    overlap_cycles: int,
+    max_window_ops: int,
+    window_time_s: float,
+    num_workers: int | None,
+    random_seed: int | None,
+    max_passes: int,
+    sweep: str,
+    relax_boundary: bool,
+    pin_weight: int,
+    forbid_mnemonics: frozenset[str],
+) -> dict[str, Any] | None:
+    """Split a large block at zero-live-value boundaries (from Tier 2 list schedule),
+    optionally cache each stage on disk (`CPSAT_STAGE_CACHE`), and solve uncached
+    stages in parallel (`CPSAT_STAGE_JOBS`). Returns None if no useful split exists.
+    """
+    init = list_schedule_block(prob, classes)
+    if init["status"] not in ("OPTIMAL", "FEASIBLE") or not init["bundles"]:
+        return None
+    id_to_inst = {inst.inst_id: inst for inst in prob.insts}
+    val_def: dict[int, int] = {}
+    val_last: dict[int, int] = {}
+    for c, b in enumerate(init["bundles"]):
+        for o in b["ops"]:
+            inst = id_to_inst[o["inst_id"]]
+            for v in inst.outputs:
+                val_def[v] = c
+            for v in inst.inputs:
+                val_last[v] = max(val_last.get(v, -1), c)
+    cy = init["cycles"]
+    live_at = [0] * (cy + 1)
+    for v, d in val_def.items():
+        u = val_last.get(v, d)
+        for c in range(d + 1, min(u + 1, cy + 1)):
+            live_at[c] += 1
+    # Collect zero-live boundaries spaced >= 20 cycles apart (keeps stages substantial).
+    cuts = [0]
+    for c in range(1, cy):
+        if live_at[c] == 0 and c - cuts[-1] >= 20:
+            cuts.append(c)
+    if cy - cuts[-1] < 5 and len(cuts) > 1:
+        cuts.pop()
+    cuts.append(cy)
+    if len(cuts) <= 2:
+        return None
+
+    # Build stage BlockProblems + exact normalized Tier-2 initial slices.
+    stage_probs: list[tuple[BlockProblem, int, int]] = []
+    deps_by_src: dict[int, list[DepEdge]] = defaultdict(list)
+    for d in prob.deps:
+        deps_by_src[d.src_inst].append(d)
+    for s_idx in range(len(cuts) - 1):
+        c0, c1 = cuts[s_idx], cuts[s_idx + 1]
+        iids = [o["inst_id"] for b in init["bundles"][c0:c1] for o in b["ops"]]
+        iset = set(iids)
+        s_insts = [id_to_inst[iid] for iid in iids]
+        s_deps = [d for iid in iids for d in deps_by_src.get(iid, ()) if d.dst_inst in iset]
+        s_def = {v for inst in s_insts for v in inst.outputs}
+        s_in = sorted({v for inst in s_insts for v in inst.inputs if v not in s_def})
+        s_out = sorted({v for v in s_def if v in prob.live_out})
+        stage_probs.append((BlockProblem(
+            name=f"{prob.name}_stg{s_idx}",
+            num_values=prob.num_values,
+            insts=s_insts,
+            deps=s_deps,
+            live_in=s_in,
+            live_out=s_out,
+            pinned_regs={v: r for v, r in prob.pinned_regs.items() if v in s_in or v in s_out or v in s_def},
+            stock_cycles=c1 - c0,
+        ), c0, c1))
+
+    cache_dir = os.environ.get("CPSAT_STAGE_CACHE")
+    try:
+        par_win_env = int(os.environ.get("CPSAT_PAR_WINDOWS", "0"))
+    except ValueError:
+        par_win_env = 0
+    try:
+        stage_jobs = int(os.environ.get("CPSAT_STAGE_JOBS", "0"))
+    except ValueError:
+        stage_jobs = 0
+    # Avoid nested ProcessPoolExecutor (daemonic children cannot spawn pools):
+    # when inner parallel windows are active, run outer stages serially so each
+    # uncached stage uses the full par_windows pool.
+    if par_win_env > 1:
+        stage_jobs = 1
+    elif stage_jobs <= 0:
+        stage_jobs = min(len(stage_probs), max(1, (os.cpu_count() or 4) // 2))
+
+    # Honor explicit CPSAT_WIN_WORKERS (e.g. 1 in deterministic mode).
+    env_ww = os.environ.get("CPSAT_WIN_WORKERS")
+    if env_ww and env_ww.isdigit() and int(env_ww) > 0:
+        stage_workers = int(env_ww)
+    else:
+        cores = os.cpu_count() or 4
+        stage_workers = max(1, (cores - 2) // max(1, min(stage_jobs, len(stage_probs))))
+
+    cfg_key = {
+        "wc": window_cycles,
+        "ov": overlap_cycles,
+        "mwo": max_window_ops,
+        "wt": window_time_s,
+        "seed": random_seed,
+        "passes": max_passes,
+        "sweep": sweep,
+        "dirty": os.environ.get("CPSAT_DIRTY_SKIP") == "1",
+        "lb": os.environ.get("CPSAT_LB_SKIP") == "1",
+        "prune": os.environ.get("CPSAT_PRUNE") == "1",
+        "list_mode": os.environ.get("CPSAT_LIST_MODE", "orig"),
+        "det_time": os.environ.get("CPSAT_DET_TIME", ""),
+        "det_sched": os.environ.get("CPSAT_DET_SCHEDULE", ""),
+        "lin_level": os.environ.get("CPSAT_LIN_LEVEL", ""),
+        "probing_level": os.environ.get("CPSAT_PROBING_LEVEL", ""),
+        "win_workers": stage_workers,
+        "par_windows": par_win_env,
+    }
+    tasks = []
+    init_regs = init.get("value_regs", {})
+    for s_idx, (sp, c0, c1) in enumerate(stage_probs):
+        norm_sp, rev_iid, rev_vid = _normalize_stage_problem(sp)
+        fwd_iid = {old: new for new, old in rev_iid.items()}
+        fwd_vid = {old: new for new, old in rev_vid.items()}
+        norm_bundles = []
+        for cy_off, b in enumerate(init["bundles"][c0:c1]):
+            nb = dict(b)
+            nb["cycle"] = cy_off
+            nb["ops"] = [{**o, "inst_id": fwd_iid[o["inst_id"]]} for o in b["ops"]]
+            norm_bundles.append(nb)
+        norm_regs = {fwd_vid[v]: r for v, r in init_regs.items() if v in fwd_vid}
+        norm_init = {
+            "name": norm_sp.name,
+            "status": "FEASIBLE",
+            "cycles": len(norm_bundles),
+            "total_words": sum(b["word_len"] for b in norm_bundles),
+            "value_regs": norm_regs,
+            "bundles": norm_bundles,
+        }
+        cp = str(Path(cache_dir) / f"{_stage_cache_key(norm_sp, cfg_key)}.json") if cache_dir else None
+        tasks.append((s_idx, norm_sp, norm_init, rev_iid, rev_vid, cp))
+
+    global _STAGE_SPLIT_CTX
+    _STAGE_SPLIT_CTX = {
+        "classes": classes,
+        "window_cycles": window_cycles,
+        "overlap_cycles": overlap_cycles,
+        "max_window_ops": max_window_ops,
+        "window_time_s": window_time_s,
+        "stage_workers": stage_workers,
+        "random_seed": random_seed,
+        "max_passes": max_passes,
+        "sweep": sweep,
+        "relax_boundary": relax_boundary,
+        "pin_weight": pin_weight,
+        "forbid_mnemonics": forbid_mnemonics,
+    }
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    if stage_jobs > 1 and len(tasks) > 1:
+        with ProcessPoolExecutor(
+            max_workers=min(stage_jobs, len(tasks)),
+            mp_context=mp.get_context("fork"),
+        ) as ex:
+            results = sorted(ex.map(_run_stage_worker, tasks), key=lambda x: x[0])
+    else:
+        results = [_run_stage_worker(t) for t in tasks]
+
+    stitched_bundles: list[dict[str, Any]] = []
+    stitched_regs: dict[int, int] = {}
+    for _, r in results:
+        if r.get("status") not in ("OPTIMAL", "FEASIBLE"):
+            return None
+        for b in r["bundles"]:
+            nb = dict(b)
+            nb["cycle"] = len(stitched_bundles)
+            stitched_bundles.append(nb)
+        stitched_regs.update(r.get("value_regs", {}))
+
+    viol = _shadow_schedule_violation(prob, stitched_bundles, stitched_regs)
+    if viol:
+        return None
+    out = {
+        "name": prob.name,
+        "status": "FEASIBLE",
+        "cycles": len(stitched_bundles),
+        "stock_cycles": prob.stock_cycles,
+        "fill_delay_slots": prob.fill_delay_slots,
+        "total_words": sum(b["word_len"] for b in stitched_bundles),
+        "value_regs": stitched_regs,
+        "bundles": stitched_bundles,
+    }
+    sat, total = _pin_sat_counts(prob, stitched_bundles)
+    if total:
+        out["pin_sat"] = f"{sat}/{total}"
+    return out
+
+
 def schedule_block_rolling(
     prob: BlockProblem,
     classes: list[CertifiedClass],
@@ -2434,6 +3074,8 @@ def schedule_block_rolling(
     on_pass: Any | None = None,
     pin_weight: int = 32,
     forbid_mnemonics: frozenset[str] = frozenset(),
+    _allow_stage_split: bool = True,
+    _init_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Rolling-Window CP-SAT (LNS) over a global initial schedule from Tier 2
@@ -2448,13 +3090,34 @@ def schedule_block_rolling(
       - `alt`: alternating forward / reverse sweeps
       - `fwd_shift`: forward from 0, then forward offset by `step // 2`
     """
-    init = list_schedule_block(prob, classes)
+    if _allow_stage_split and os.environ.get("CPSAT_STAGE_SPLIT") == "1" and HAS_ORTOOLS:
+        res = _schedule_block_stage_split(
+            prob, classes, window_cycles, overlap_cycles, max_window_ops,
+            window_time_s, num_workers, random_seed, max_passes, sweep,
+            relax_boundary, pin_weight, forbid_mnemonics,
+        )
+        if res is not None:
+            return res
+
+    init = _init_override if _init_override is not None else list_schedule_block(prob, classes)
     if init["status"] not in ("OPTIMAL", "FEASIBLE") or not HAS_ORTOOLS:
         return init
 
     id_to_idx = {inst.inst_id: idx for idx, inst in enumerate(prob.insts)}
     cur_bundles = list(init["bundles"])
     cur_regs: dict[int, int] = dict(init["value_regs"])
+
+    # Speedup flags (all default OFF so baseline behavior is unchanged).
+    use_fast_index = (os.environ.get("CPSAT_PRUNE") == "1" or os.environ.get("CPSAT_FAST_INDEX") == "1")
+    use_dirty_skip = os.environ.get("CPSAT_DIRTY_SKIP") == "1"
+    use_lb_skip = os.environ.get("CPSAT_LB_SKIP") == "1"
+    try:
+        par_windows = int(os.environ.get("CPSAT_PAR_WINDOWS", "0"))
+    except ValueError:
+        par_windows = 0
+    if use_fast_index:
+        prob = _prune_problem_candidates(prob)
+        id_to_idx = {inst.inst_id: idx for idx, inst in enumerate(prob.insts)}
 
     # Precompute SSA producer/consumer maps for boundary liveness.
     val_def_id: dict[int, int] = {}
@@ -2465,10 +3128,44 @@ def schedule_block_rolling(
         for v in inst.inputs:
             val_use_ids[v].add(inst.inst_id)
 
+    # Pre-index deps by src_inst (avoids scanning all 18,374 deps on every window).
+    deps_by_src: dict[int, list[DepEdge]] = defaultdict(list)
+    for d in prob.deps:
+        deps_by_src[d.src_inst].append(d)
+
+    # Cached global live spans (invalidated only when cur_bundles changes).
+    _cached_spans: dict[str, Any] = {"valid": False, "inst_cyc": {}, "live_span": {}}
+
+    def _ensure_spans() -> tuple[dict[int, int], dict[int, tuple[int, int]]]:
+        if _cached_spans["valid"]:
+            return _cached_spans["inst_cyc"], _cached_spans["live_span"]
+        inst_cyc: dict[int, int] = {}
+        for c_i, b_i in enumerate(cur_bundles):
+            for o_i in b_i["ops"]:
+                inst_cyc[o_i["inst_id"]] = c_i
+        n_b = len(cur_bundles)
+        live_span: dict[int, tuple[int, int]] = {}
+        for inst_i in prob.insts:
+            for vv in inst_i.outputs:
+                dc = 0 if vv in prob.live_in else inst_cyc.get(inst_i.inst_id, 0)
+                uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
+                if vv in prob.live_out:
+                    uses.append(n_b - 1)
+                live_span[vv] = (dc, max(uses) if uses else dc)
+        for vv in prob.live_in:
+            if vv not in live_span:
+                uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
+                if vv in prob.live_out:
+                    uses.append(n_b - 1)
+                live_span[vv] = (0, max(uses) if uses else 0)
+        _cached_spans["inst_cyc"] = inst_cyc
+        _cached_spans["live_span"] = live_span
+        _cached_spans["valid"] = True
+        return inst_cyc, live_span
+
     step = max(1, window_cycles - overlap_cycles)
 
-    def _optimize_window(win_start: int, win_end: int) -> tuple[bool, int]:
-        nonlocal cur_bundles, cur_regs
+    def _build_window_problem(win_start: int, win_end: int) -> tuple[BlockProblem, dict[int, int], dict[int, list[int]] | None, int] | None:
         win_inst_ids: list[int] = []
         win_orig_cycle: dict[int, int] = {}
         for c in range(win_start, win_end):
@@ -2477,11 +3174,23 @@ def schedule_block_rolling(
                 win_inst_ids.append(iid)
                 win_orig_cycle[iid] = c - win_start
         if len(win_inst_ids) < 2:
-            return False, win_end - win_start
+            return None
 
         win_set = set(win_inst_ids)
         win_insts = [prob.insts[id_to_idx[iid]] for iid in win_inst_ids]
-        win_deps = [d for d in prob.deps if d.src_inst in win_set and d.dst_inst in win_set]
+        if use_fast_index:
+            win_deps = [
+                d for iid in win_inst_ids for d in deps_by_src.get(iid, ())
+                if d.dst_inst in win_set
+            ]
+        else:
+            win_deps = [d for d in prob.deps if d.src_inst in win_set and d.dst_inst in win_set]
+
+        old_len = win_end - win_start
+        if use_lb_skip:
+            lb = _window_lower_bound(win_insts, win_deps)
+            if old_len <= lb:
+                return None
 
         # Values defined outside (or live_in) and used inside -> window live_in.
         win_live_in: set[int] = set()
@@ -2493,20 +3202,28 @@ def schedule_block_rolling(
             for v in inst.outputs:
                 if v in prob.live_out or any(u not in win_set for u in val_use_ids[v]):
                     win_live_out.add(v)
-        # Any globally live value spanning completely across the window must stay pinned too.
-        before_ids = {o["inst_id"] for b in cur_bundles[:win_start] for o in b["ops"]}
-        after_ids = {o["inst_id"] for b in cur_bundles[win_end:] for o in b["ops"]}
+
         spanning: set[int] = set()
-        for v in cur_regs:
-            d_id = val_def_id.get(v)
-            def_before = (v in prob.live_in) or (d_id is not None and d_id not in win_set and d_id in before_ids)
-            use_after = (v in prob.live_out) or any(
-                u not in win_set and u in after_ids for u in val_use_ids.get(v, ())
-            )
-            if def_before and use_after:
-                win_live_in.add(v)
-                win_live_out.add(v)
-                spanning.add(v)
+        if use_fast_index:
+            inst_cyc, live_span = _ensure_spans()
+            for v, (dc, uc) in live_span.items():
+                if v in cur_regs and dc < win_start and uc >= win_end:
+                    win_live_in.add(v)
+                    win_live_out.add(v)
+                    spanning.add(v)
+        else:
+            before_ids = {o["inst_id"] for b in cur_bundles[:win_start] for o in b["ops"]}
+            after_ids = {o["inst_id"] for b in cur_bundles[win_end:] for o in b["ops"]}
+            for v in cur_regs:
+                d_id = val_def_id.get(v)
+                def_before = (v in prob.live_in) or (d_id is not None and d_id not in win_set and d_id in before_ids)
+                use_after = (v in prob.live_out) or any(
+                    u not in win_set and u in after_ids for u in val_use_ids.get(v, ())
+                )
+                if def_before and use_after:
+                    win_live_in.add(v)
+                    win_live_out.add(v)
+                    spanning.add(v)
 
         pin_set = spanning if relax_boundary else (win_live_in | win_live_out)
         pinned = {v: cur_regs[v] for v in pin_set if v in cur_regs}
@@ -2516,47 +3233,54 @@ def schedule_block_rolling(
 
         win_allowed: dict[int, list[int]] | None = None
         if relax_boundary:
-            # Precompute exact outside-conflict-free register sets for non-spanning boundary values
-            # so CP-SAT never wastes time choosing registers that collide outside `[win_start, win_end)`.
             unpinned_b = (win_live_in | win_live_out) - set(pinned)
             if unpinned_b:
-                inst_cyc: dict[int, int] = {}
-                for c_i, b_i in enumerate(cur_bundles):
-                    for o_i in b_i["ops"]:
-                        inst_cyc[o_i["inst_id"]] = c_i
-                live_span: dict[int, tuple[int, int]] = {}
-                for inst_i in prob.insts:
-                    for vv in inst_i.outputs:
-                        dc = 0 if vv in prob.live_in else inst_cyc.get(inst_i.inst_id, 0)
-                        uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
-                        if vv in prob.live_out:
-                            uses.append(len(cur_bundles) - 1)
-                        live_span[vv] = (dc, max(uses) if uses else dc)
-                for vv in prob.live_in:
-                    if vv not in live_span:
-                        uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
-                        if vv in prob.live_out:
-                            uses.append(len(cur_bundles) - 1)
-                        live_span[vv] = (0, max(uses) if uses else 0)
-
+                inst_cyc, live_span = _ensure_spans()
                 win_allowed = {}
-                for vv in unpinned_b:
-                    if vv not in cur_regs or vv not in live_span:
-                        continue
-                    dc, uc = live_span[vv]
-                    blocked: set[int] = set()
-                    for ov, (odc, ouc) in live_span.items():
-                        if ov == vv or ov not in cur_regs:
+                if use_fast_index:
+                    # Only inspect values whose span touches [win_start, win_end) or overlaps any unpinned boundary value.
+                    min_dc = min((live_span[v][0] for v in unpinned_b if v in live_span), default=win_start)
+                    max_uc = max((live_span[v][1] for v in unpinned_b if v in live_span), default=win_end)
+                    nearby = [
+                        (ov, odc, ouc, cur_regs[ov])
+                        for ov, (odc, ouc) in live_span.items()
+                        if ov in cur_regs and ouc >= min_dc and odc <= max_uc
+                    ]
+                    for vv in unpinned_b:
+                        if vv not in cur_regs or vv not in live_span:
                             continue
-                        if max(dc, odc) < min(uc + 1, ouc + 1, win_start) or max(dc, odc, win_end) < min(uc + 1, ouc + 1):
-                            blocked.add(cur_regs[ov])
-                    free = [r for r in range(NUM_REGS) if r not in blocked]
-                    if cur_regs[vv] not in free:
-                        free.append(cur_regs[vv])
-                    if len(free) <= 1:
-                        pinned[vv] = cur_regs[vv]
-                    else:
-                        win_allowed[vv] = sorted(free)
+                        dc, uc = live_span[vv]
+                        blocked: set[int] = set()
+                        for ov, odc, ouc, oreg in nearby:
+                            if ov == vv:
+                                continue
+                            if max(dc, odc) < min(uc + 1, ouc + 1, win_start) or max(dc, odc, win_end) < min(uc + 1, ouc + 1):
+                                blocked.add(oreg)
+                        free = [r for r in range(NUM_REGS) if r not in blocked]
+                        if cur_regs[vv] not in free:
+                            free.append(cur_regs[vv])
+                        if len(free) <= 1:
+                            pinned[vv] = cur_regs[vv]
+                        else:
+                            win_allowed[vv] = sorted(free)
+                else:
+                    for vv in unpinned_b:
+                        if vv not in cur_regs or vv not in live_span:
+                            continue
+                        dc, uc = live_span[vv]
+                        blocked = set()
+                        for ov, (odc, ouc) in live_span.items():
+                            if ov == vv or ov not in cur_regs:
+                                continue
+                            if max(dc, odc) < min(uc + 1, ouc + 1, win_start) or max(dc, odc, win_end) < min(uc + 1, ouc + 1):
+                                blocked.add(cur_regs[ov])
+                        free = [r for r in range(NUM_REGS) if r not in blocked]
+                        if cur_regs[vv] not in free:
+                            free.append(cur_regs[vv])
+                        if len(free) <= 1:
+                            pinned[vv] = cur_regs[vv]
+                        else:
+                            win_allowed[vv] = sorted(free)
 
         sub_prob = BlockProblem(
             name=f"{prob.name}_w{win_start}_{win_end}",
@@ -2566,25 +3290,30 @@ def schedule_block_rolling(
             live_in=sorted(win_live_in),
             live_out=sorted(win_live_out),
             pinned_regs=pinned,
-            stock_cycles=win_end - win_start,
+            stock_cycles=old_len,
         )
+        return sub_prob, win_orig_cycle, win_allowed, old_len
+
+    def _optimize_window(win_start: int, win_end: int) -> tuple[bool, int]:
+        nonlocal cur_bundles, cur_regs
+        built = _build_window_problem(win_start, win_end)
+        if built is None:
+            return False, win_end - win_start
+        sub_prob, win_orig_cycle, win_allowed, old_len = built
         sub_res = schedule_block_cpsat(
             sub_prob,
             classes,
             time_limit_s=window_time_s,
             num_workers=num_workers,
             random_seed=random_seed,
-            max_cycles=win_end - win_start,
+            max_cycles=old_len,
             strict_no_regression=True,
             warm_start=(win_orig_cycle, cur_regs),
             allowed_regs=win_allowed,
             pin_weight=pin_weight,
             forbid_mnemonics=forbid_mnemonics,
-            # Carved rolling slice: a shadow window wider than the slice
-            # legitimately holds only one endpoint (2026-12-26 K-sweep).
             allow_boundary_splits=True,
         )
-        old_len = win_end - win_start
         if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
             old_words = sum(b["word_len"] for b in cur_bundles[win_start:win_end])
             new_words = sum(b["word_len"] for b in sub_res["bundles"])
@@ -2602,12 +3331,98 @@ def schedule_block_rolling(
                 else:
                     cur_bundles = cur_bundles[:win_start] + sub_res["bundles"] + cur_bundles[win_end:]
                     cur_regs.update(sub_res["value_regs"])
+                _cached_spans["valid"] = False
                 return True, sub_res["cycles"]
         return False, old_len
 
-    for p in range(max(1, max_passes)):
+    # Dirty-window tracking (Speedup #1a, CPSAT_DIRTY_SKIP=1).
+    dirty = [True] * len(cur_bundles)
+
+    def _is_dirty(ws: int, we: int) -> bool:
+        if not use_dirty_skip:
+            return True
+        return any(dirty[ws:we])
+
+    def _mark_dirty_after(ws: int, we: int, new_len: int) -> None:
+        nonlocal dirty
+        if not use_dirty_skip:
+            return
+        # Splice dirty slice to match the new bundle length, then mark neighborhood dirty.
+        dirty = dirty[:ws] + [True] * new_len + dirty[we:]
+        lo = max(0, ws - overlap_cycles)
+        hi = min(len(dirty), ws + new_len + overlap_cycles)
+        for k in range(lo, hi):
+            dirty[k] = True
+
+    def _plan_windows(direction: str, start_off: int) -> list[tuple[int, int]]:
+        wins: list[tuple[int, int]] = []
+        n_b = len(cur_bundles)
+        if direction == "fwd":
+            ws = start_off
+            while ws < n_b:
+                we = ws
+                n_ops = 0
+                while we < n_b and (we - ws) < window_cycles:
+                    nb = len(cur_bundles[we]["ops"])
+                    if n_ops and n_ops + nb > max_window_ops:
+                        break
+                    n_ops += nb
+                    we += 1
+                wins.append((ws, we))
+                if we >= n_b:
+                    break
+                ws += min(step, max(1, (we - ws) // 2))
+        else:
+            we = n_b
+            while we > 0:
+                ws = we
+                n_ops = 0
+                while ws > 0 and (we - ws) < window_cycles:
+                    nb = len(cur_bundles[ws - 1]["ops"])
+                    if n_ops and n_ops + nb > max_window_ops:
+                        break
+                    n_ops += nb
+                    ws -= 1
+                wins.append((ws, we))
+                if ws == 0:
+                    break
+                we = max(0, ws + max(1, (we - ws) // 2))
+        return wins
+
+    # Optional per-pass deterministic time schedule (e.g. CPSAT_DET_SCHEDULE=0.6,1.0,1.5,2.0).
+    det_sched: list[float] | None = None
+    _ds_env = os.environ.get("CPSAT_DET_SCHEDULE")
+    if _ds_env:
+        try:
+            det_sched = [float(x.strip()) for x in _ds_env.split(",") if x.strip()]
+        except ValueError:
+            det_sched = None
+
+    # Create ONE persistent worker pool across all passes/rounds when par_windows > 1.
+    par_pool = None
+    par_w_workers = 1
+    if par_windows > 1:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        par_w_workers = num_workers if num_workers is not None else _default_num_workers()
+        if par_w_workers is None or par_w_workers > 2:
+            cores = os.cpu_count() or 4
+            par_w_workers = max(1, (cores - 2) // par_windows)
+        is_det = bool(os.environ.get("CPSAT_DET_TIME") or det_sched)
+        default_ctx = "spawn" if (is_det and par_w_workers > 1) else "fork"
+        mp_ctx_name = os.environ.get("CPSAT_MP_CTX", default_ctx)
+        par_pool = ProcessPoolExecutor(
+            max_workers=par_windows,
+            mp_context=mp.get_context(mp_ctx_name),
+            initializer=_init_par_pool,
+            initargs=(classes,),
+        )
+
+    try:
+      for p in range(max(1, max_passes)):
         before_cycles = len(cur_bundles)
         before_words = sum(b["word_len"] for b in cur_bundles)
+        pass_det_time = det_sched[min(p, len(det_sched) - 1)] if det_sched else None
 
         if sweep == "rev":
             direction = "rev"
@@ -2622,7 +3437,75 @@ def schedule_block_rolling(
             direction = "fwd"
             start_off = 0
 
-        if direction == "fwd":
+        if par_windows > 1 and par_pool is not None:
+            # Speedup #2a: Red-Black (checkerboard) parallel windows on persistent pool.
+            all_wins = [w for w in _plan_windows(direction, start_off) if _is_dirty(w[0], w[1])]
+            if use_dirty_skip:
+                dirty = [False] * len(cur_bundles)
+            rounds: list[list[tuple[int, int]]] = []
+            remaining = list(all_wins)
+            while remaining:
+                rnd: list[tuple[int, int]] = []
+                next_rem: list[tuple[int, int]] = []
+                for ws, we in remaining:
+                    if all(we <= rw_s or ws >= rw_e for rw_s, rw_e in rnd):
+                        rnd.append((ws, we))
+                    else:
+                        next_rem.append((ws, we))
+                rounds.append(rnd)
+                remaining = next_rem
+
+            for rnd in rounds:
+                tasks = []
+                for ws, we in rnd:
+                    if we > len(cur_bundles) or ws >= we:
+                        continue
+                    built = _build_window_problem(ws, we)
+                    if built is None:
+                        continue
+                    sub_prob, win_orig_cycle, win_allowed, old_len = built
+                    win_vals = set(sub_prob.live_in) | set(sub_prob.live_out)
+                    for _inst in sub_prob.insts:
+                        win_vals.update(_inst.inputs)
+                        win_vals.update(_inst.outputs)
+                    win_regs = {v: cur_regs[v] for v in win_vals if v in cur_regs}
+                    tasks.append((
+                        ws, we, sub_prob, win_orig_cycle, win_allowed, old_len,
+                        window_time_s, par_w_workers, random_seed, pin_weight,
+                        forbid_mnemonics, win_regs, pass_det_time,
+                    ))
+                if not tasks:
+                    continue
+                results = list(par_pool.map(_run_par_window_worker, tasks))
+                results.sort(key=lambda r: -r[0])
+                for ws, we, sub_res in results:
+                    if sub_res is None:
+                        continue
+                    old_len = we - ws
+                    if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
+                        old_words = sum(b["word_len"] for b in cur_bundles[ws:we])
+                        new_words = sum(b["word_len"] for b in sub_res["bundles"])
+                        if sub_res["cycles"] < old_len or new_words < old_words:
+                            if relax_boundary:
+                                checked = _apply_boundary_renames(
+                                    cur_bundles, cur_regs, ws, we,
+                                    sub_res["value_regs"], prob, val_def_id, val_use_ids,
+                                )
+                                if checked is None:
+                                    continue
+                                updated_bundles, updated_regs = checked
+                                cur_bundles = updated_bundles[:ws] + sub_res["bundles"] + updated_bundles[we:]
+                                cur_regs = updated_regs
+                            else:
+                                cur_bundles = cur_bundles[:ws] + sub_res["bundles"] + cur_bundles[we:]
+                                cur_regs.update(sub_res["value_regs"])
+                            _cached_spans["valid"] = False
+                            _mark_dirty_after(ws, we, sub_res["cycles"])
+        elif direction == "fwd":
+            # Track which windows are dirty before clearing for this pass.
+            prev_dirty = list(dirty)
+            if use_dirty_skip:
+                dirty = [False] * len(cur_bundles)
             win_start = start_off
             while win_start < len(cur_bundles):
                 win_end = win_start
@@ -2633,8 +3516,17 @@ def schedule_block_rolling(
                         break
                     n_ops += nb
                     win_end += 1
+                if use_dirty_skip and not any(prev_dirty[win_start:win_end]):
+                    if win_end >= len(cur_bundles):
+                        break
+                    win_start += min(step, max(1, (win_end - win_start) // 2))
+                    continue
                 improved, new_len = _optimize_window(win_start, win_end)
                 if improved:
+                    _mark_dirty_after(win_start, win_end, new_len)
+                    # Keep prev_dirty length aligned with cur_bundles.
+                    if use_dirty_skip:
+                        prev_dirty = prev_dirty[:win_start] + [True] * new_len + prev_dirty[win_end:]
                     if win_start + new_len >= len(cur_bundles):
                         break
                     win_start += max(1, new_len // 2)
@@ -2643,6 +3535,9 @@ def schedule_block_rolling(
                     break
                 win_start += min(step, max(1, (win_end - win_start) // 2))
         else:
+            prev_dirty = list(dirty)
+            if use_dirty_skip:
+                dirty = [False] * len(cur_bundles)
             win_end = len(cur_bundles)
             while win_end > 0:
                 win_start = win_end
@@ -2653,11 +3548,19 @@ def schedule_block_rolling(
                         break
                     n_ops += nb
                     win_start -= 1
+                if use_dirty_skip and not any(prev_dirty[win_start:win_end]):
+                    if win_start == 0:
+                        break
+                    win_end = max(0, win_start + max(1, (win_end - win_start) // 2))
+                    continue
                 improved, new_len = _optimize_window(win_start, win_end)
+                if improved:
+                    _mark_dirty_after(win_start, win_end, new_len)
+                    if use_dirty_skip:
+                        prev_dirty = prev_dirty[:win_start] + [True] * new_len + prev_dirty[win_end:]
                 if win_start == 0:
                     break
                 span = new_len if improved else (win_end - win_start)
-                # Anchor next reverse window from `win_start + span//2` so we overlap cleanly.
                 win_end = max(0, win_start + max(1, span // 2))
 
         after_cycles = len(cur_bundles)
@@ -2666,15 +3569,15 @@ def schedule_block_rolling(
             on_pass(p, direction, start_off, before_cycles, before_words, after_cycles, after_words)
         if after_cycles >= before_cycles and after_words >= before_words:
             break
+    finally:
+        if par_pool is not None:
+            par_pool.shutdown(wait=True)
 
     # Renumber cycle indices cleanly.
     for idx, b in enumerate(cur_bundles):
         b["cycle"] = idx
     viol = _shadow_schedule_violation(prob, cur_bundles, cur_regs)
     if viol:
-        # Window-local CP-SAT cannot see f6 pairs straddling a window
-        # boundary; this full-block law check closes that gap for the merged
-        # rolling schedule.
         return {
             "name": prob.name,
             "status": "INFEASIBLE",
