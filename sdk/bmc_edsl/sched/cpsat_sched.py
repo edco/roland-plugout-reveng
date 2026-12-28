@@ -52,6 +52,24 @@ SOLO_CTRL_MNEMS = frozenset(("jmp_abs", "ret"))
 # (10-bit h4..h7-indexed transfers with bit-12 post-increment, Law 27), and all
 # other mnemonics are cost-driven by the scheduler with zero blanket disables.
 LAYOUT_STABILITY_MNEMONICS: frozenset[str] = frozenset()
+
+# Unit-B sub-pipe collision laws (DSP4 silicon-verified 2026-12-28):
+# - Shifter sub-pipe (`b11_8 in {12, 13}`): dual-issue `shl1|shl1` or `shl1|shr1`
+#   drops both ops -> at most 1 shifter op per cycle.
+# - `bic` sub-pipe (`b11_8 == 14, e_family == 1`): dual-issue `bic|bic` corrupts
+#   outputs -> at most 1 `bic` per cycle.
+# - `min`/`max`/`abs*` sub-pipe (DSP0/DSP5 2026-12-21): at most 1 per cycle.
+# Cross-sub-pipe combinations (`bic|shl1`, `min|shl1`, `f6|shl1`, `f6|min`, `f6|bic`,
+# `3x f6`) all PASS on silicon, including inside 3-B (`BBB*`) bundles.
+SHIFTER_MNEMS: frozenset[str] = frozenset(
+    ("shl", "shr", "shrn", "frexp", "shl1", "shr1", "shrn1", "frexp1")
+)
+MINMAX_MNEMS: frozenset[str] = frozenset(
+    ("min", "max", "minn", "maxn", "absy", "absx", "absxy", "absxf", "absyf", "absxi", "absxif", "absyi", "absyif")
+)
+# Bump whenever class table / per-cycle hardware constraints change so stage
+# cache entries from older scheduler models are never reused.
+SCHED_MODEL_VERSION = 2
 NUM_REGS = 8
 
 
@@ -116,17 +134,16 @@ def load_certified_classes(isa_path: Path) -> list[CertifiedClass]:
         c_cnt = prefix.count("C")
         if m_cnt != n_cnt:
             continue
-        # Silicon traps (`core_architecture.md` §4.4, live-confirmed on DSP5):
-        # 1. BMC DSP has 2 A/M pipes and 2 B pipes; classes with 3+ A/M slots (`AAA*`,
-        #    `MAA*`, `MMA*`, `MMM*`, e.g. `0x56c` `AAACCTT`) or 3+ B slots (`BBB*`)
-        #    corrupt/drop compute ops on silicon (live-confirmed on DSP5: `0x56c`
-        #    `addxy r0 | mov r1,#0 | mov r7,#0` zeroes `r0` and drops `mov r7,#0`).
-        # 2. Classes with 3+ total compute ops (A/B/M) and a single C slot (`0x240`,
-        #    `0x2C8`, `0x566`, `0x570`, `0x572`, `0x574`, `0x598`, `0x59E`) cancel ops
-        #    or drop `hset` (`40TY`) in the C slot on silicon (`b3ce` hset h5 -> 0.0).
-        if a_cnt + m_cnt >= 3 or b_cnt >= 3:
-            continue
-        if (a_cnt + b_cnt + m_cnt) >= 3 and c_cnt == 1:
+        # Silicon trap (`core_architecture.md` §4.4, live-confirmed on DSP5):
+        # BMC DSP has only 2 A/M pipes; classes with 3+ A/M slots (`AAA*`,
+        # `MAA*`, `MMA*`, `MMM*`, e.g. `0x56c` `AAACCTT`, `0x240` `AAAC`,
+        # `0x2C8` `MAAC`) corrupt/drop compute ops on silicon.
+        # Classes with `a_cnt + m_cnt <= 2` and up to 3 B slots (`BBB`, `AABBBTTT`,
+        # `MMBBBTTT`) or `2A/2M + B + C` (`AABC`, `AABBC`, `AABCTR`, `AABCTTT`,
+        # `AABCTTTT`, `MMBCTTT`, including `hset` in C) all PASS on DSP4 silicon
+        # (2026-12-28) once Unit-B sub-pipe caps (<=1 shifter, <=1 bic, <=1 minmax)
+        # are enforced.
+        if a_cnt + m_cnt >= 3:
             continue
 
         unit_words = a_cnt + b_cnt + 2 * m_cnt + t_cnt + c_cnt
@@ -960,7 +977,7 @@ def list_schedule_block(
             ):
                 return False
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_hset = n_setflags = n_ff = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_setflags = n_ff = 0
             n_non_r_mac_c = 0
             n_stb2_8a = n_stb2_8c = 0
             cc_true: dict[int, int] = defaultdict(int)
@@ -971,8 +988,12 @@ def list_schedule_block(
                 cand = prob.insts[m].candidates[chosen_cand[m]]
                 if cand.mnemonic == "expsplit":
                     n_expsplit += 1
-                if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf"):
+                if cand.mnemonic in MINMAX_MNEMS:
                     n_minmax += 1
+                if cand.mnemonic in SHIFTER_MNEMS:
+                    n_shifter += 1
+                if cand.mnemonic == "bic":
+                    n_bic += 1
                 if cand.mnemonic == "hset":
                     n_hset += 1
                 if cand.mnemonic == "setflags":
@@ -1018,7 +1039,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -1275,7 +1296,7 @@ def _inorder_schedule_block(
                 ):
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_hset = n_setflags = n_ff = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_setflags = n_ff = 0
                 n_stb2_8a = n_stb2_8c = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
@@ -1284,8 +1305,12 @@ def _inorder_schedule_block(
                     cand = prob.insts[m].candidates[chosen_cand[m]]
                     if cand.mnemonic == "expsplit":
                         n_expsplit += 1
-                    if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf"):
+                    if cand.mnemonic in MINMAX_MNEMS:
                         n_minmax += 1
+                    if cand.mnemonic in SHIFTER_MNEMS:
+                        n_shifter += 1
+                    if cand.mnemonic == "bic":
+                        n_bic += 1
                     if cand.mnemonic == "hset":
                         n_hset += 1
                     if cand.mnemonic == "setflags":
@@ -1328,7 +1353,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -2270,7 +2295,21 @@ def schedule_block_cpsat(
         (i, k)
         for i, inst in enumerate(prob.insts)
         for k, cand in enumerate(inst.candidates)
-        if cand.mnemonic in ("min", "max", "absy", "absx", "absxy", "absxf", "absyf")
+        if cand.mnemonic in MINMAX_MNEMS
+    ]
+    # Silicon law (DSP4 2026-12-28): Unit-B shifter sub-pipe (`shl`/`shr`/`shl1`/
+    # `shr1`/...) and `bic` sub-pipe each support at most 1 op per cycle.
+    shifter_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic in SHIFTER_MNEMS
+    ]
+    bic_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic == "bic"
     ]
     # Silicon law (DSP5 2026-12-24, probe_t1d): mode-0xff transfers STREAM inside
     # a bundle — every ff transfer after the first lands at `addr | 1` (a write
@@ -2418,10 +2457,18 @@ def schedule_block_cpsat(
         if len(exp_terms) > 1:
             model.Add(sum(exp_terms) <= 1)
 
-        # Silicon law (DSP0 2026-12-21): at most 1 `min`/`max` per cycle.
+        # Silicon law (DSP0 2026-12-21): at most 1 `min`/`max`/`abs*` per cycle.
         mm_terms = [exec_cand[i][k][t] for i, k in minmax_cands if t in exec_cand[i][k]]
         if len(mm_terms) > 1:
             model.Add(sum(mm_terms) <= 1)
+
+        # Silicon law (DSP4 2026-12-28): at most 1 Unit-B shifter and 1 `bic` per cycle.
+        sh_terms = [exec_cand[i][k][t] for i, k in shifter_cands if t in exec_cand[i][k]]
+        if len(sh_terms) > 1:
+            model.Add(sum(sh_terms) <= 1)
+        bic_terms = [exec_cand[i][k][t] for i, k in bic_cands if t in exec_cand[i][k]]
+        if len(bic_terms) > 1:
+            model.Add(sum(bic_terms) <= 1)
 
         # Silicon law (probe_t1d 2026-12-24): mode-ff stream landings — at most
         # 1 `ldf`/`stf` per cycle (second ff in a bundle lands at addr|1).
@@ -2900,6 +2947,7 @@ def _stage_cache_key(norm_prob: BlockProblem, cfg: dict[str, Any]) -> str:
     import hashlib
     h = hashlib.sha256()
     payload = {
+        "sched_model_version": SCHED_MODEL_VERSION,
         "insts": [
             (
                 i.inst_id, i.inputs, i.outputs,
