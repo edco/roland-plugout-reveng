@@ -2983,6 +2983,50 @@ def _run_stage_worker(
     return idx, _denormalize_stage_result(res, rev_iid, rev_vid)
 
 
+class _ProgressBar:
+    """Progressive flushed stderr bar: `pass 1/4: 00......10......20...100`."""
+
+    def __init__(self, label: str, total: int, enabled: bool | None = None) -> None:
+        self.label = label
+        self.total = total
+        self.done = 0
+        self._ticks = 0  # 0..60 (6 dots per 10%)
+        self._started = False
+        if enabled is None:
+            enabled = _env_flag("CPSAT_PROGRESS", True)
+        self.enabled = bool(enabled and total >= 2)
+
+    def _emit_to(self, target_ticks: int) -> None:
+        if not self.enabled:
+            return
+        if not self._started:
+            sys.stderr.write(f"{self.label}: 00")
+            sys.stderr.flush()
+            self._started = True
+        target_ticks = min(60, target_ticks)
+        while self._ticks < target_ticks:
+            self._ticks += 1
+            if self._ticks % 6 == 0:
+                pct = (self._ticks // 6) * 10
+                sys.stderr.write(f"{pct:02d}")
+            else:
+                sys.stderr.write(".")
+            sys.stderr.flush()
+
+    def advance(self, n: int = 1) -> None:
+        if not self.enabled or n <= 0:
+            return
+        self.done = min(self.total, self.done + n)
+        self._emit_to((self.done * 60) // self.total)
+
+    def finish(self) -> None:
+        if not self.enabled:
+            return
+        self._emit_to(60)
+        sys.stderr.write("\n")
+        sys.stderr.flush()
+
+
 def _run_par_window_worker_tagged(
     args: tuple[Any, ...],
 ) -> tuple[int, int, int, dict[str, Any] | None]:
@@ -3319,8 +3363,11 @@ def _run_stages_batched_par(
                     max_rounds = len(rounds)
 
             st_by_idx = {st["s_idx"]: st for st in uncached}
+            total_pass_wins = sum(len(rnd) for rounds in stage_rounds.values() for rnd in rounds)
+            bar = _ProgressBar(f"pass {p + 1}/{max(1, max_passes)}", total_pass_wins)
             for r_idx in range(max_rounds):
                 batch_tasks = []
+                skipped_wins = 0
                 for si, rounds in stage_rounds.items():
                     if r_idx >= len(rounds):
                         continue
@@ -3329,9 +3376,11 @@ def _run_stages_batched_par(
                     cur_r = st["cur_regs"]
                     for ws, we in rounds[r_idx]:
                         if we > len(cur_b) or ws >= we:
+                            skipped_wins += 1
                             continue
                         built = _build_win(st, ws, we)
                         if built is None:
+                            skipped_wins += 1
                             continue
                         sub_prob, win_orig_cycle, win_allowed, old_len = built
                         win_vals = set(sub_prob.live_in) | set(sub_prob.live_out)
@@ -3345,11 +3394,13 @@ def _run_stages_batched_par(
                             forbid_mnemonics, win_regs, pass_det_time,
                         )
                         batch_tasks.append((si, inner))
+                bar.advance(skipped_wins)
                 if not batch_tasks:
                     continue
                 by_stage: dict[int, list[tuple[int, int, dict[str, Any] | None]]] = defaultdict(list)
                 for si, ws, we, sub_res in par_pool.map(_run_par_window_worker_tagged, batch_tasks):
                     by_stage[si].append((ws, we, sub_res))
+                    bar.advance(1)
                 for si, res_list in by_stage.items():
                     st = st_by_idx[si]
                     res_list.sort(key=lambda r: -r[0])
@@ -3387,6 +3438,7 @@ def _run_stages_batched_par(
                                         d[k] = True
                                     st["dirty"] = d
 
+            bar.finish()
             for st in uncached:
                 if not st["active"]:
                     continue
@@ -4076,13 +4128,18 @@ def schedule_block_rolling(
                 rounds.append(rnd)
                 remaining = next_rem
 
+            total_pass_wins = sum(len(rnd) for rnd in rounds)
+            bar = _ProgressBar(f"pass {p + 1}/{max(1, max_passes)}", total_pass_wins)
             for rnd in rounds:
                 tasks = []
+                skipped_wins = 0
                 for ws, we in rnd:
                     if we > len(cur_bundles) or ws >= we:
+                        skipped_wins += 1
                         continue
                     built = _build_window_problem(ws, we)
                     if built is None:
+                        skipped_wins += 1
                         continue
                     sub_prob, win_orig_cycle, win_allowed, old_len = built
                     win_vals = set(sub_prob.live_in) | set(sub_prob.live_out)
@@ -4095,9 +4152,13 @@ def schedule_block_rolling(
                         window_time_s, par_w_workers, random_seed, pin_weight,
                         forbid_mnemonics, win_regs, pass_det_time,
                     ))
+                bar.advance(skipped_wins)
                 if not tasks:
                     continue
-                results = list(par_pool.map(_run_par_window_worker, tasks))
+                results = []
+                for item in par_pool.map(_run_par_window_worker, tasks):
+                    results.append(item)
+                    bar.advance(1)
                 results.sort(key=lambda r: -r[0])
                 for ws, we, sub_res in results:
                     if sub_res is None:
@@ -4122,6 +4183,7 @@ def schedule_block_rolling(
                                 cur_regs.update(sub_res["value_regs"])
                             _cached_spans["valid"] = False
                             _mark_dirty_after(ws, we, sub_res["cycles"])
+            bar.finish()
         elif direction == "fwd":
             # Track which windows are dirty before clearing for this pass.
             prev_dirty = list(dirty)
