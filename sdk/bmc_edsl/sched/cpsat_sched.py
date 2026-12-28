@@ -307,8 +307,9 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
 # 2b. f6 Hardware Shadow Stack: Per-Register LIFO Law (law 25, probes v25-v28)
 # =============================================================================
 
-# [measured] Nesting depth >= 3 per register (`D3 >= 3`, probe_f6_arch27);
-# cap at 3 until a depth-4 stack is probed on silicon.
+# [measured 2026-12-28, DSP4 silicon across r0/r1/r3/r7] Exact hardware depth is 3:
+# each register has a 3-entry saturating shift-register LIFO `[S0, S1, S2]`
+# (PUSH drops oldest S2 on overflow; POP clamps/repeats S2 on underflow).
 MAX_F6_DEPTH = 3
 
 
