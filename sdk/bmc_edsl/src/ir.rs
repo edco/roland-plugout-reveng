@@ -444,24 +444,26 @@ pub enum Op {
     MarkerNoop { y: u8 },
 
     // --- Memory, Hidden Regs, Delay Taps, DSP6 HW ---
-    /// `ld`, `ldf`, `ldb5d`: direct bank[offset] load
+    /// `ld`, `ldb5d`: direct bank[offset] load
     LoadDirect(MemRef),
-    /// `st`, `stf`, `ldb5ds`, `stb7_60`: direct store
+    /// `st`, `ldb5ds`, `stb7_60`: direct store
     StoreDirect { addr: MemRef, val: Operand },
-    /// `ldidx*`, `ldb1idx*`, `ldb2_8a`, `ldb4idx*`, `ldb5*`, `ldb6idx*`:
+    /// `ldf`, `ldidx*`, `ldb1idx*`, `ldb2_8a`, `ldb4idx*`, `ldb5*`, `ldb6idx*`:
     /// `bank[floor(h*16384)+off]`; if `post_inc`, `h += 1` (word slot) afterwards.
+    /// Compact forms support `offset < 16`; `ldf` (mode `0xff`) supports 10-bit `offset < 1024`.
     LoadIndexed {
         bank: MemBank,
         hreg: HReg,
-        offset: u8,
+        offset: u16,
         post_inc: bool,
     },
-    /// `stidx*`, `stb1idx*`, `stb2_8a`, `stb2_8c`, `stb4idx*`, `stb5*`, `stb6idx*`:
+    /// `stf`, `stidx*`, `stb1idx*`, `stb2_8a`, `stb2_8c`, `stb4idx*`, `stb5*`, `stb6idx*`:
     /// `bank[floor(h*16384)+off]`; if `post_inc`, `h += 1` (word slot) afterwards.
+    /// Compact forms support `offset < 16`; `stf` (mode `0xff`) supports 10-bit `offset < 1024`.
     StoreIndexed {
         bank: MemBank,
         hreg: HReg,
-        offset: u8,
+        offset: u16,
         val: Operand,
         post_inc: bool,
     },

@@ -1696,8 +1696,16 @@ fn enumerate_candidates(
             prune_slot_form_when_fixed(&mut cands);
             Ok(cands)
         }
-        Op::LoadIndexed { .. } => match_op_rules(block, inst, OpKind::LoadIndexed, &[], &inst.results, poked_imms, rules, cfg, false),
-        Op::StoreIndexed { val, .. } => match_op_rules(block, inst, OpKind::StoreIndexed, &[*val], &[], poked_imms, rules, cfg, false),
+        Op::LoadIndexed { .. } => {
+            let mut cands = match_op_rules(block, inst, OpKind::LoadIndexed, &[], &inst.results, poked_imms, rules, cfg, false)?;
+            prune_slot_form_when_fixed(&mut cands);
+            Ok(cands)
+        }
+        Op::StoreIndexed { val, .. } => {
+            let mut cands = match_op_rules(block, inst, OpKind::StoreIndexed, &[*val], &[], poked_imms, rules, cfg, false)?;
+            prune_slot_form_when_fixed(&mut cands);
+            Ok(cands)
+        }
         Op::LoadRegIndirect { addr, .. } => match_op_rules(block, inst, OpKind::LoadRegIndirect, &[Operand::Val(*addr)], &inst.results, poked_imms, rules, cfg, false),
         Op::StoreRegIndirect { addr, val, .. } => match_op_rules(block, inst, OpKind::StoreRegIndirect, &[Operand::Val(*addr), *val], &[], poked_imms, rules, cfg, false),
         Op::SetHReg { val, .. } => match_op_rules(block, inst, OpKind::SetHReg, &[*val], &[], poked_imms, rules, cfg, false),
@@ -1857,10 +1865,16 @@ fn attrs_compatible(op: &Op, er: &EmittableRule<'_>) -> bool {
             }
         }
         Op::LoadIndexed { bank, hreg, offset, post_inc } | Op::StoreIndexed { bank, hreg, offset, post_inc, .. } => {
-            a.bank == Some(*bank as u8)
-                && a.hreg == Some(*hreg as u8)
-                && a.post_inc == *post_inc
-                && *offset < 16
+            if er.var.uses_slot.unwrap_or(false) {
+                // `ldf`/`stf` (mode 0xff, Law 27): 16-bit ref word encodes
+                // `(bank << 13) | (post_inc << 12) | ((hreg - 4) << 10) | offset10`.
+                matches!(*hreg as u8, 4..=7) && *offset < 1024
+            } else {
+                a.bank == Some(*bank as u8)
+                    && a.hreg == Some(*hreg as u8)
+                    && a.post_inc == *post_inc
+                    && *offset < 16
+            }
         }
         Op::LoadRegIndirect { bank, .. } | Op::StoreRegIndirect { bank, .. } => {
             a.bank == Some(*bank as u8)
@@ -1896,32 +1910,6 @@ fn try_bind_rule(
     poked_imms: &[PokedDecl],
     cfg: &ExportConfig,
 ) -> Option<CandidateJson> {
-    // T1 site-domain law (2026-12-24): stock's field-form transfers
-    // (`ldf`/`stf`, mode 0xff) appear ONLY in the field-cell address domain
-    // (address high bytes {0x20, 0x28..0x2a, 0x30, 0xa4..0xaa, 0xac, 0xcc},
-    // 600-seg corpus scan); the data ranges (0x21..0x27, 0x00..0x07,
-    // 0x40..0x42, ...) are slot-form `ld/st @n` in every stock segment.
-    // Silicon probes T1b/T1c (`probe_emission_parity.py`) prove the alias is
-    // value-IDENTICAL at data cells for slots 0..2 — so this is a USAGE
-    // partition, not a value law; but k42 cert shows data-site field-form
-    // packing breaks stock's gate/timing shape (edsl writes land in
-    // stock-gated meter cells), so the emittable form must follow stock's
-    // partition. Data-cell sites keep the slot-form `ld`/`st` they own.
-    if matches!(er.var.mnemonic.as_str(), "ldf" | "stf") {
-        let flat = match op {
-            Op::LoadDirect(MemRef::Fixed(a)) => Some(a.to_flat()),
-            Op::StoreDirect { addr: MemRef::Fixed(a), .. } => Some(a.to_flat()),
-            _ => None,
-        };
-        if let Some(addr) = flat {
-            let hi = (addr >> 8) as u8;
-            let field_domain = matches!(hi,
-                0x20 | 0x28..=0x2a | 0x30 | 0xa4..=0xaa | 0xac | 0xcc);
-            if !field_domain {
-                return None;
-            }
-        }
-    }
     let mut imm_byte_sizes = Vec::new();
     let mut imm_fields: Vec<String> = Vec::new();
     let mut imm_idents: Vec<String> = Vec::new();
@@ -3087,8 +3075,15 @@ fn build_inst_meta(
         Op::LoadDirect(MemRef::Fixed(addr)) | Op::StoreDirect { addr: MemRef::Fixed(addr), .. } => {
             ref_addr = Some(addr.to_flat());
         }
-        Op::LoadIndexed { offset, .. } | Op::StoreIndexed { offset, .. } => {
+        Op::LoadIndexed { bank, hreg, offset, post_inc }
+        | Op::StoreIndexed { bank, hreg, offset, post_inc, .. } => {
             numbers.insert("Y".into(), i32::from(*offset));
+            let h_sel = ((*hreg as u16).saturating_sub(4)) & 3;
+            let raw = ((*bank as u16) << 13)
+                | (if *post_inc { 1 << 12 } else { 0 })
+                | (h_sel << 10)
+                | (*offset & 0x3FF);
+            ref_addr = Some(raw);
         }
         Op::SetHReg { hreg: hr, val } => {
             hreg = Some(4 + hr.index() as u8);

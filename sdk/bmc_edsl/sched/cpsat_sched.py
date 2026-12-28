@@ -46,25 +46,12 @@ UNITS = ("A", "B", "M", "T", "C")
 # only so `call 0xF@0` / `call 0xT@1` stay at 1-based positions 1 and 2).
 SOLO_CTRL_MNEMS = frozenset(("jmp_abs", "ret"))
 
-# Layout-stability law (2026-12-24, cert seed-lottery): newly promoted
-# same-cost alias/marker encodings (field-form transfers, the f7 marker,
-# the coefficient-imm mac forms) create OBJECTIVE TIES against the forms
-# stock's k42 schedule uses. k42's IIR resonators reproduce stock's f32
-# accumulation ORDER only at the certified layout: every promoted-pool
-# schedule (seeds 101/202/303/404, digests 89c76c4c/202dc4b8/e550aeed/
-# 6f5b4c1c) is Test A 0/115 (all encoding semantics bit-exact) yet Test B
-# 27-43/115 tail-mantissa diffs at the resonator cells (0x212a-2134,
-# 0x2002-0x2008, ...) — pure accumulation-order noise from the shifted
-# layout, count tracking the seed. Emission parity (offers + picks +
-# bit-exact semantics) is proven by the cert-v4 artifact; the SHIPPED
-# frontier keeps these forms off the schedule: strict objective penalty
-# + packer tie-break, so the certified layout is reproduced.
-LAYOUT_STABILITY_MNEMONICS = frozenset((
-    "ldf", "stf", "f7",
-    "mac_p1wc2r", "mac_p1wc3r",
-    "mac_p1p2c2r", "mac_p1p2c3r", "mac_p1p2wp2c3r",
-    "mac_p1p2c0y", "mac_p1p2wp2c0y",
-))
+# Formerly penalized 10 mnemonics (`ldf`, `stf`, `f7`, `c2r`/`c3r`, `c0y`/`wp2c0y`)
+# off the schedule via blanket disable. Completely cleared 2026-12-28:
+# `ldf`/`stf` (mode 0xff) are now modeled with their true hardware semantics
+# (10-bit h4..h7-indexed transfers with bit-12 post-increment, Law 27), and all
+# other mnemonics are cost-driven by the scheduler with zero blanket disables.
+LAYOUT_STABILITY_MNEMONICS: frozenset[str] = frozenset()
 NUM_REGS = 8
 
 
@@ -790,8 +777,7 @@ def list_schedule_block(
             val_uses[v].append(i)
 
     # Pick default candidate preferring non-RMW (avoids unnecessary linear-scan RMW clashes),
-    # then lowest latency and smallest immediate footprint; layout-stability
-    # forms (cert seed-lottery law, 2026-12-24) lose all remaining ties.
+    # then lowest latency and smallest immediate footprint.
     chosen_cand = [
         min(
             range(len(inst.candidates)),
@@ -799,7 +785,6 @@ def list_schedule_block(
                 len(inst.candidates[k].rmw_pairs),
                 inst.candidates[k].latency,
                 sum(inst.candidates[k].imm_byte_sizes),
-                inst.candidates[k].mnemonic in LAYOUT_STABILITY_MNEMONICS,
             ),
         )
         for inst in prob.insts
@@ -1687,9 +1672,9 @@ def _default_num_workers() -> int | None:
 
 
 def _prune_problem_candidates(prob: BlockProblem) -> BlockProblem:
-    """Deduplicate identical candidates and drop LAYOUT_STABILITY_MNEMONICS when
-    a non-penalized alternative exists (cuts exec_cand booleans without changing
-    preferred encodings).
+    """Deduplicate identical candidates and drop `emit_forbidden` candidates
+    when legal alternatives exist (cuts exec_cand booleans without disabling
+    any legal encoding).
     """
     new_insts: list[InstNode] = []
     changed = False
@@ -2535,17 +2520,7 @@ def schedule_block_cpsat(
     # --- F. Objective ---
     total_words = model.NewIntVar(0, horizon * (MAX_BODY_WORDS + 1), "total_words")
     model.Add(total_words == sum(total_words_terms))
-    # Layout-stability penalty (see LAYOUT_STABILITY_MNEMONICS): alias/marker
-    # picks must never trade against words/makespan (weight >> 4096 makespan
-    # scale), reproducing the certified layout.
-    stability_terms: list = []
-    for i, inst in enumerate(prob.insts):
-        for k, cand in enumerate(inst.candidates):
-            if cand.mnemonic in LAYOUT_STABILITY_MNEMONICS:
-                stability_terms.extend(
-                    lit for t, lit in exec_cand[i][k].items()
-                )
-    stab = 20 * 4096 * sum(stability_terms) if stability_terms else 0
+    stab = 0
     if pin_sat_lits and pin_weight > 0:
         pin_term = -pin_weight * sum(pin_sat_lits)
     else:

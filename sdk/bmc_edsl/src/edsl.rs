@@ -665,31 +665,57 @@ impl KernelBuilder {
     }
 
     pub fn load_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8) -> Sig {
-        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset, false)))
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset as u16, false)))
     }
 
     pub fn load_indexed_post_inc(&mut self, bank: MemBank, hreg: HReg, offset: u8) -> Sig {
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset as u16, true)))
+    }
+
+    /// 10-bit offset (`0..1024`) h4..h7-indexed load (`ldf`, mode `0xff`, Law 27).
+    pub fn load_indexed10(&mut self, bank: MemBank, hreg: HReg, offset: u16) -> Sig {
+        debug_assert!(offset < 1024, "10-bit indexed offset out of range: {offset}");
+        with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset, false)))
+    }
+
+    /// 10-bit offset (`0..1024`) h4..h7-indexed load with post-increment (`ldf`, bit 12).
+    pub fn load_indexed_post_inc10(&mut self, bank: MemBank, hreg: HReg, offset: u16) -> Sig {
+        debug_assert!(offset < 1024, "10-bit indexed offset out of range: {offset}");
         with_ctx(|c| c.stmt_val(StmtOp::LoadIndexed(bank, hreg, offset, true)))
     }
 
     pub fn store_indexed(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
-        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, false)));
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset as u16, s, false)));
     }
 
     pub fn store_indexed_post_inc(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset as u16, s, true)));
+    }
+
+    /// 10-bit offset (`0..1024`) h4..h7-indexed store (`stf`, mode `0xff`, Law 27).
+    pub fn store_indexed10(&mut self, bank: MemBank, hreg: HReg, offset: u16, val: impl IntoSig) {
+        debug_assert!(offset < 1024, "10-bit indexed offset out of range: {offset}");
+        let s = val.into_sig();
+        with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, false)));
+    }
+
+    /// 10-bit offset (`0..1024`) h4..h7-indexed store with post-increment (`stf`, bit 12).
+    pub fn store_indexed_post_inc10(&mut self, bank: MemBank, hreg: HReg, offset: u16, val: impl IntoSig) {
+        debug_assert!(offset < 1024, "10-bit indexed offset out of range: {offset}");
         let s = val.into_sig();
         with_ctx(|c| c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true)));
     }
 
     pub fn store_indexed_if(&mut self, cond: Cond, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
-        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s, false)));
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset as u16, s, false)));
     }
 
     pub fn store_indexed_post_inc_if(&mut self, cond: Cond, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
-        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset, s, true)));
+        with_ctx(|c| c.stmt_void(Some(cond.0), StmtOp::StoreIndexed(bank, hreg, offset as u16, s, true)));
     }
 
     /// 2-words-per-bundle indexed store pair (Tier 2b-B, DSP5 2026-12-22): two post-inc
@@ -701,8 +727,8 @@ impl KernelBuilder {
     pub fn store_indexed_pair(&mut self, bank: MemBank, hreg: HReg, offset: u8, val: impl IntoSig) {
         let s = val.into_sig();
         with_ctx(|c| {
-            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true));
-            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset, s, true));
+            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset as u16, s, true));
+            c.stmt_void(None, StmtOp::StoreIndexed(bank, hreg, offset as u16, s, true));
             let p8 = CondPred { cc: CondCode(8), negate: false };
             let p7 = CondPred { cc: CondCode(7), negate: false };
             c.stmt_void(Some(p8), StmtOp::Cond(p8, 3, 0));
@@ -1129,8 +1155,8 @@ enum Expr {
 enum StmtOp {
     LoadDirect(MemRef),
     StoreDirect(MemRef, Sig),
-    LoadIndexed(MemBank, HReg, u8, bool),
-    StoreIndexed(MemBank, HReg, u8, Sig, bool),
+    LoadIndexed(MemBank, HReg, u16, bool),
+    StoreIndexed(MemBank, HReg, u16, Sig, bool),
     LoadRegIndirect(MemBank, Sig),
     StoreRegIndirect(MemBank, Sig, Sig),
     ReadF5(u8),
@@ -1238,7 +1264,9 @@ impl BuilderState {
             fixed_store_targets: Vec::new(),
             params_tables: Vec::new(),
             stereo_pairs: Vec::new(),
-            fuse3: false,
+            // Default ON (2026-12-28): Law 24 Y[3]=1 register-Y MAC product gate
+            // is silicon-verified and certified on k42 (128+68 sites).
+            fuse3: true,
         };
         let z = s.expr(Expr::Imm(DspWord::ZERO, ImmWidth::Imm16));
         let o = s.expr(Expr::Imm(DspWord::ONE, ImmWidth::Imm16));
@@ -1791,8 +1819,7 @@ impl Lowerer {
             // 32.0; C inert; 0x478 pair co-issue clean) and stock's 196
             // sites all encode Y = 8 + reg. The scheduler binds this tree
             // op to `mac_p1p2c0r`/`mac_p1p2wp2c0r` (isa.json Y >= 8,
-            // Y nibble written 8 + reg via the field's `add: 8`). Kept gated
-            // OFF (`fuse3` default false); k42_dsp5 opts in.
+            // Y nibble written 8 + reg via the field's `add: 8`). Default ON.
             let mut fused3 = false;
             if self.st.fuse3 && acc.is_none() && scalars.len() - s_idx >= 2 {
                 let (n0, s0) = scalars[s_idx];

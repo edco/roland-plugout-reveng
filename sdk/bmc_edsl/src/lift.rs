@@ -977,19 +977,51 @@ impl<'a> Lifter<'a> {
                 };
                 Op::StoreDirect { addr: MemRef::Fixed(addr), val: ops[0] }
             }
-            OpKind::LoadIndexed => Op::LoadIndexed {
-                bank: req_bank(bundle, unit, a.bank)?,
-                hreg: req_hreg(bundle, unit, a.hreg)?,
-                offset: field_number(bundle, unit, "Y")? as u8,
-                post_inc: a.post_inc,
-            },
-            OpKind::StoreIndexed => Op::StoreIndexed {
-                bank: req_bank(bundle, unit, a.bank)?,
-                hreg: req_hreg(bundle, unit, a.hreg)?,
-                offset: field_number(bundle, unit, "Y")? as u8,
-                val: ops[0],
-                post_inc: a.post_inc,
-            },
+            OpKind::LoadIndexed => {
+                if let Some(addr) = ref_addr {
+                    // `ldf` (mode 0xff, Law 27): `(bank<<13)|(post_inc<<12)|((hreg-4)<<10)|offset10`.
+                    let raw = addr.to_flat();
+                    let bank = MemBank::from_u8(((raw >> 13) & 7) as u8).unwrap();
+                    let post_inc = ((raw >> 12) & 1) != 0;
+                    let hreg = match (raw >> 10) & 3 {
+                        0 => HReg::H4,
+                        1 => HReg::H5,
+                        2 => HReg::H6,
+                        _ => HReg::H7,
+                    };
+                    Op::LoadIndexed { bank, hreg, offset: raw & 0x3FF, post_inc }
+                } else {
+                    Op::LoadIndexed {
+                        bank: req_bank(bundle, unit, a.bank)?,
+                        hreg: req_hreg(bundle, unit, a.hreg)?,
+                        offset: field_number(bundle, unit, "Y")? as u16,
+                        post_inc: a.post_inc,
+                    }
+                }
+            }
+            OpKind::StoreIndexed => {
+                if let Some(addr) = ref_addr {
+                    // `stf` (mode 0xff, Law 27): `(bank<<13)|(post_inc<<12)|((hreg-4)<<10)|offset10`.
+                    let raw = addr.to_flat();
+                    let bank = MemBank::from_u8(((raw >> 13) & 7) as u8).unwrap();
+                    let post_inc = ((raw >> 12) & 1) != 0;
+                    let hreg = match (raw >> 10) & 3 {
+                        0 => HReg::H4,
+                        1 => HReg::H5,
+                        2 => HReg::H6,
+                        _ => HReg::H7,
+                    };
+                    Op::StoreIndexed { bank, hreg, offset: raw & 0x3FF, val: ops[0], post_inc }
+                } else {
+                    Op::StoreIndexed {
+                        bank: req_bank(bundle, unit, a.bank)?,
+                        hreg: req_hreg(bundle, unit, a.hreg)?,
+                        offset: field_number(bundle, unit, "Y")? as u16,
+                        val: ops[0],
+                        post_inc: a.post_inc,
+                    }
+                }
+            }
             OpKind::LoadRegIndirect => Op::LoadRegIndirect {
                 bank: req_bank(bundle, unit, a.bank)?,
                 addr: self.expect_val(blk, ops[0]),

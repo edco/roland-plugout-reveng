@@ -386,8 +386,8 @@ impl OpKind {
             Self::MarkerNoop => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: None },
             Self::LoadDirect => OpSig { inputs: None, outputs: 1, takes_ref_slot: None },
             Self::StoreDirect => OpSig { inputs: None, outputs: 0, takes_ref_slot: None },
-            Self::LoadIndexed => OpSig { inputs: Some(0), outputs: 1, takes_ref_slot: Some(false) },
-            Self::StoreIndexed => OpSig { inputs: Some(1), outputs: 0, takes_ref_slot: Some(false) },
+            Self::LoadIndexed => OpSig { inputs: None, outputs: 1, takes_ref_slot: None },
+            Self::StoreIndexed => OpSig { inputs: None, outputs: 0, takes_ref_slot: None },
             Self::StoreRegIndirect => OpSig { inputs: Some(2), outputs: 0, takes_ref_slot: Some(false) },
             Self::SetHReg | Self::TapRequest | Self::Dsp6EnvWrite => {
                 OpSig { inputs: Some(1), outputs: 0, takes_ref_slot: Some(false) }
@@ -411,8 +411,8 @@ impl OpKind {
                 };
                 term_n(attrs.p1_shape) + usize::from(attrs.has_w) + term_n(attrs.p2_shape)
             }
-            Self::LoadDirect => usize::from(uses_slot), // 1 (`RefSlot`) if uses_slot, else 0 (bank+Y/N)
-            Self::StoreDirect => 1 + usize::from(uses_slot), // val (+ `RefSlot` if uses_slot)
+            Self::LoadDirect | Self::LoadIndexed => usize::from(uses_slot), // 1 (`RefSlot`) if uses_slot, else 0 (bank+Y/N)
+            Self::StoreDirect | Self::StoreIndexed => 1 + usize::from(uses_slot), // val (+ `RefSlot` if uses_slot)
             _ => unreachable!(),
         }
     }

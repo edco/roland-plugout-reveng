@@ -1658,18 +1658,16 @@ outputs = []
 [[rules]]
 family = "transfer"
 mnemonic = "ldf"
-# T1 promotion (2026-12-24, ISA-PROMOTION-TICKETS.md): mode-0xff load =
-# the 0xfe access, live-verified on DSP5 (tools/probe_emission_parity.py);
-# stock seg42 executes ldf x58. Emittable alias of `ld` (identical access,
-# identical word+slot cost). Site domain law 27 (field-cell high-bytes
-# only, `try_bind_rule`) + stream law 28 (second ff in a bundle lands at
-# addr|1; cpsat_sched.py caps ff at 1 per cycle). Scheduler law: alias
-# candidates must never displace a strictly cheaper compact encoding (see
-# the cpsat slot/word cost tie-break).
+# Mode-0xff 10-bit h4..h7-indexed load with optional post-increment (DSP4
+# silicon-verified 2026-12-28, Law 27): 16-bit ref word encodes
+# `(bank[15:13] << 13) | (post_inc[12] << 12) | ((hreg-4)[11:10] << 10) | offset[9:0]`,
+# accessing `bank[offset10 + h[4 + h_sel]]` and incrementing `h[4 + h_sel] += 1`
+# when bit 12 is set. Stock seg42 executes ldf x58 (`ldf [ac10..ac21]` = Bank 5 + h7).
+# Stream law 28: cpsat_sched.py caps mode-0xff transfers at 1 per cycle.
 policy = "both"
 [rules.action]
 kind = "map"
-op = "load_direct"
+op = "load_indexed"
 inputs = [{ from = "ref_slot" }]
 outputs = [{ to = "field", name = "R" }]
 
@@ -1691,17 +1689,16 @@ outputs = [{ to = "field", name = "R" }]
 [[rules]]
 family = "transfer"
 mnemonic = "stf"
-# T1 promotion (2026-12-24): mode-0xff store = the 0xfe access, DSP5
-# live-verified (tools/probe_emission_parity.py); stock seg42 stf x66.
-# Site domain (law 27, probes T1b/T1c + 600-seg partition): offered ONLY
-# at stock's field-cell high-bytes {0x20,0x28..0x2a,0x30,0xa4..0xaa,0xac,
-# 0xcc}; data ranges keep slot-form `st` (see `try_bind_rule`).
-# Stream law (law 28, probes T1d/T1e): the SECOND ff transfer in a bundle
-# lands at addr|1; the scheduler caps ff at 1 per cycle (cpsat_sched.py).
+# Mode-0xff 10-bit h4..h7-indexed store with optional post-increment (DSP4
+# silicon-verified 2026-12-28, Law 27): 16-bit ref word encodes
+# `(bank[15:13] << 13) | (post_inc[12] << 12) | ((hreg-4)[11:10] << 10) | offset[9:0]`,
+# accessing `bank[offset10 + h[4 + h_sel]]` and incrementing `h[4 + h_sel] += 1`
+# when bit 12 is set. Stock seg42 executes stf x66 (`stf [2066]` + `stf [3076]`).
+# Stream law 28: cpsat_sched.py caps mode-0xff transfers at 1 per cycle.
 policy = "both"
 [rules.action]
 kind = "map"
-op = "store_direct"
+op = "store_indexed"
 inputs = [{ from = "field", name = "R" }, { from = "ref_slot" }]
 outputs = []
 

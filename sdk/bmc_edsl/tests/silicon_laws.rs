@@ -1113,10 +1113,8 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
         .collect();
     assert_eq!(b2idx.len(), 2, "two indexed Bank-2 stores expected");
     let (idx1, idx2) = (b2idx[0], b2idx[1]);
-    // Direct Bank-2 ld/st lower to slot-form `ld`/`st`, PLUS the promoted
-    // mode-0xff alias `ldf`/`stf` only at field-domain cells (law 27
-    // site partition, 2026-12-24: stock field-form exists only in the
-    // field-cell high-byte domain; data-range sites keep slot-form alone).
+    // Direct Bank-2 ld/st lower to slot-form `ld`/`st` only (`ldf`/`stf` are
+    // 10-bit h4..h7-indexed transfers, Law 27, not direct aliases).
     let direct: Vec<u32> = blk
         .insts
         .iter()
@@ -1125,7 +1123,7 @@ fn idm_lane_split_decouples_direct_bank2_from_indexed_stores() {
                 && !i.candidates.is_empty()
                 && i.candidates
                     .iter()
-                    .all(|c| matches!(c.mnemonic.as_str(), "ld" | "st" | "ldf" | "stf"))
+                    .all(|c| matches!(c.mnemonic.as_str(), "ld" | "st"))
         })
         .map(|i| i.inst_id)
         .collect();
@@ -1377,21 +1375,64 @@ fn law24_mac_p1p2c0_family_y3_product_gate() {
 // alias VALUE-identical at data cells (slots 0..2), so this is stock's
 // usage partition; k42 cert proves data-site field-form packing breaks
 // stock's gate/timing shape (edsl writes land in stock-gated cells).
-// The scheduler must offer field-form candidates at the domain only.
+// Law 27 (DSP4 silicon-verified 2026-12-28): `ldf`/`stf` (mode 0xff) are
+// 10-bit `h4..h7`-indexed transfers with optional bit-12 post-increment:
+//   ref_addr = (bank << 13) | (post_inc << 12) | ((hreg - 4) << 10) | offset10
+// Direct `LoadDirect`/`StoreDirect` MUST NEVER offer `ldf`/`stf`; indexed ops
+// outside compact 4-bit encodings offer `ldf`/`stf` with exact `ref_addr`.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn law27_field_form_site_domain() {
-    let mut pk = ProbeKernel::new("law27_field_domain");
-    let a = pk.ld(0x0300); // bank1 source
+    let mut pk = ProbeKernel::new("law27_indexed_mode_ff");
+    let a = pk.ld(0x0300); // bank1 direct load
+    // Direct store to 0x2066 must NOT offer stf (it is direct, not h4-indexed).
     pk.push(Op::StoreDirect {
         addr: MemRef::Fixed(MemAddr { bank: MemBank::Bank1, offset: 0x066 }),
         val: Operand::Val(a),
-    }); // flat 0x2066: field domain
+    });
+    // Indexed Bank1 + H4 + 0x066 (no post_inc) -> stf [2066]
+    pk.push(Op::StoreIndexed {
+        bank: MemBank::Bank1,
+        hreg: HReg::H4,
+        offset: 0x066,
+        val: Operand::Val(a),
+        post_inc: false,
+    });
+    // Indexed Bank1 + H4 + 0x076 (post_inc) -> stf [3076]
+    pk.push(Op::StoreIndexed {
+        bank: MemBank::Bank1,
+        hreg: HReg::H4,
+        offset: 0x076,
+        val: Operand::Val(a),
+        post_inc: true,
+    });
+    // Indexed Bank5 + H7 + 0x010 (no post_inc) -> ldf [ac10]
+    let v_ac10 = pk.push(Op::LoadIndexed {
+        bank: MemBank::Bank5,
+        hreg: HReg::H7,
+        offset: 0x010,
+        post_inc: false,
+    })[0];
+    // Indexed Bank5 + H5 + 0x18e (10-bit offset > 255) -> ldf [a58e]
+    let v_a58e = pk.push(Op::LoadIndexed {
+        bank: MemBank::Bank5,
+        hreg: HReg::H5,
+        offset: 0x18e,
+        post_inc: false,
+    })[0];
+    // Indexed Bank5 + H7 + 0x001 (offset < 16) -> compact ldb5_h7 prunes ldf
+    let v_compact = pk.push(Op::LoadIndexed {
+        bank: MemBank::Bank5,
+        hreg: HReg::H7,
+        offset: 0x001,
+        post_inc: false,
+    })[0];
+    let sum = pk.push(Op::Add3(Operand::Val(v_ac10), Operand::Val(v_a58e), Operand::Val(v_compact)))[0];
     pk.push(Op::StoreDirect {
         addr: MemRef::Fixed(MemAddr { bank: MemBank::Bank1, offset: 0x163 }),
-        val: Operand::Val(a),
-    }); // flat 0x2163: data range
+        val: Operand::Val(sum),
+    });
     let k = pk.finish();
 
     let (_isa_path, isa, bridge, validated) = load_isa_and_bridge();
@@ -1405,37 +1446,50 @@ fn law27_field_form_site_domain() {
     )
     .expect("export law27 kernel");
 
-    let mut saw_field = false;
-    let mut saw_data = false;
+    let mut saw_direct_2066 = false;
+    let mut saw_stf_2066 = false;
+    let mut saw_stf_3076 = false;
+    let mut saw_ldf_ac10 = false;
+    let mut saw_ldf_a58e = false;
+    let mut saw_compact_b5h7 = false;
     for blk in &exported.blocks {
         for inst in &blk.insts {
             let mn: Vec<&str> = inst.candidates.iter().map(|c| c.mnemonic.as_str()).collect();
-            if mn.iter().any(|m| matches!(*m, "st" | "stf")) {
-                let meta = exported.inst_meta.get(&inst.inst_id).expect("inst meta");
+            let meta = exported.inst_meta.get(&inst.inst_id).expect("inst meta");
+            if mn.contains(&"st") && meta.ref_addr == Some(0x2066) {
+                saw_direct_2066 = true;
+                assert!(!mn.contains(&"stf"), "StoreDirect 0x2066 must NOT offer stf: {mn:?}");
+            }
+            if mn.contains(&"stf") {
+                assert!(!mn.contains(&"st"), "StoreIndexed must NOT offer direct st: {mn:?}");
                 match meta.ref_addr {
-                    Some(0x2066) => {
-                        saw_field = true;
-                        assert!(mn.contains(&"stf"), "field cell 0x2066 must offer stf: {mn:?}");
-                    }
-                    Some(0x2163) => {
-                        saw_data = true;
-                        assert!(!mn.contains(&"stf"), "data cell 0x2163 must NOT offer stf (slot-form domain): {mn:?}");
-                    }
-                    _ => {}
+                    Some(0x2066) => saw_stf_2066 = true,
+                    Some(0x3076) => saw_stf_3076 = true,
+                    other => panic!("unexpected stf ref_addr: {other:?}"),
                 }
+            }
+            if mn.contains(&"ldf") {
+                assert!(!mn.contains(&"ld"), "LoadIndexed must NOT offer direct ld: {mn:?}");
+                match meta.ref_addr {
+                    Some(0xac10) => saw_ldf_ac10 = true,
+                    Some(0xa58e) => saw_ldf_a58e = true,
+                    other => panic!("unexpected ldf ref_addr: {other:?}"),
+                }
+            }
+            if mn.iter().any(|m| m.starts_with("ldb5") && *m != "ldb5d") && meta.numbers.get("Y") == Some(&1) {
+                saw_compact_b5h7 = true;
+                assert!(!mn.contains(&"ldf"), "compact ldb5_h7 must prune dominated ldf: {mn:?}");
             }
         }
     }
-    assert!(saw_field && saw_data, "both store sites must be present in the export");
+    assert!(
+        saw_direct_2066 && saw_stf_2066 && saw_stf_3076 && saw_ldf_ac10 && saw_ldf_a58e && saw_compact_b5h7,
+        "missing expected sites: direct={saw_direct_2066} stf2066={saw_stf_2066} stf3076={saw_stf_3076} ldf_ac10={saw_ldf_ac10} ldf_a58e={saw_ldf_a58e} compact={saw_compact_b5h7}"
+    );
 
-    // Law 28 companion pin (2026-12-24, probes T1d/T1e): ff forms are
-    // promoted (emission parity) and the scheduler caps them at 1 per
-    // cycle (cpsat_sched.py stream law: second ff in a bundle lands at
-    // addr|1). The shipped-k42 artifact scan (cert v4 digest 89c76c4c)
-    // is the picks-side evidence: 8 ff bundles, every one <=1 ff.
-    let (_isa_path2, _isa2, bridge2, _v2) = load_isa_and_bridge();
+    // Both `ldf` and `stf` stay promoted (`policy = "both"`).
     for mn in ["ldf", "stf"] {
-        let r = bridge2.rules.iter().find(|r| r.mnemonic == mn).expect(mn);
+        let r = bridge.rules.iter().find(|r| r.mnemonic == mn).expect(mn);
         assert_eq!(
             r.policy,
             bmc_edsl::bridge::LoweringPolicy::Both,
