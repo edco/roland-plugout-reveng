@@ -257,7 +257,7 @@ def disassemble_insn(table, ins, synthesize=False):
         return raw(ins, "an immediate reads past the last word of the instruction")
     owned = {i for i, occ in enumerate(slot.slots) if occ is not None}
     status = worst(statuses)
-    if clsdef.pattern is not None or clsdef.status not in isa.EMIT_DEFAULT:
+    if clsdef.pattern is not None or clsdef.status_by_length is not None or clsdef.status not in isa.EMIT_DEFAULT:
         # a syntax-fit or inferred class floors its lines at the (class, length)
         # status so uncertified classes never list above their rung (G9.5 item 2
         # honesty law + 2026-12-10 0x3b0 audit).

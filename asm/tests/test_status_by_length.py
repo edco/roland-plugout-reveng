@@ -117,7 +117,7 @@ class Grammar(unittest.TestCase):
         inferred - the refuted lengths keep the class floor"""
         c = TABLE.classes[CLS_3B0]
         self.assertEqual(c.status, "inferred")
-        self.assertEqual(c.status_by_length, {6: "measured", 7: "measured"})
+        self.assertEqual(c.status_by_length, {4: "measured", 6: "measured", 7: "measured"})
         self.assertEqual(listing_status(TABLE, LINE_LEN6), "measured")
         self.assertEqual(listing_status(TABLE, LINE_LEN5), "inferred")
         self.assertEqual(listing_status(TABLE, LINE_LEN7), "measured")
@@ -148,7 +148,7 @@ class Grammar(unittest.TestCase):
         with self.assertRaises(isa.TableError):
             table_with(status_by_length={"6": "proven"})
         with self.assertRaises(isa.TableError):
-            table_with(status_by_length={"9": "measured"})   # not a 0x3b0 length
+            table_with(body_lengths=[5, 6, 7], status_by_length={"9": "measured"})   # not an allowed length
         with self.assertRaises(isa.TableError):
             table_with(status_by_length={})
         # a legal entry validates
