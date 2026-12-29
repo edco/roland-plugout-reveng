@@ -398,6 +398,7 @@ fn e2e_dpc_ldb5d_table_load_roundtrip() {
     );
 }
 
+#[allow(dead_code)]
 #[path = "../../../../mc-1r1/dsp/k2_dsp2.rs"]
 mod k2_dsp2;
 
