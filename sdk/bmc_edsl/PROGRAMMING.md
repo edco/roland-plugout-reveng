@@ -28,8 +28,8 @@ pub fn my_gain() -> Kernel {
 ```
 
 To compile and test a new kernel:
-1. Place it in `examples/` (or a crate depending on `bmc_edsl`).
-2. Wire a test in `tests/end_to_end.rs` (`export_kernel` → `sched/cpsat_sched.py` → `sched/emit_asm.py`), or run it on the host interpreter via `bmc_edsl::interp::run_kernel`.
+1. Place it in `mc-1r1/dsp/` (or a crate depending on `bmc_edsl`), referencing it directly via `#[path = "..."]` or registering it in `mc-1r1/dsp-build/src/main.rs` (`TARGETS` / `PROGRAM_TARGETS`, which carries a per-target `default_prg_base` overrideable with `--prg-base`).
+2. Wire a test in `tests/end_to_end.rs` (`export_kernel` / `export_bundles` → `sched/cpsat_sched.py` or `sched/link_program.py` → `sched/emit_asm.py`), or run it on the host interpreter via `bmc_edsl::interp::run_kernel` / `Interpreter::step_program`.
 
 ---
 
@@ -62,6 +62,8 @@ Symbolic allocation functions require `1 <= N <= 65535` and are resolved to disj
 | `k.bus_out::<N>(name)` | Declare `N` relocatable output bus `Slot`s. | Bound by `System::add_instance` / `add_pair_instances`. |
 | `k.io_in(name)` | Shorthand for a single-channel `BusIn` input `Slot` (`bus_in::<1>(name)[0]`). | — |
 | `k.io_out(name, val)` | Shorthand writing `val` to a single-channel `BusOut` `Slot`. | — |
+| `k.eval(v)` | Eagerly evaluate `v` into a `Sig` (`StmtOp::Eval`, zero extra IR ops). | Prevents lazy `Sig` trees from piling up live intermediates across register-accumulating loops (eliminated all 26 Stage-B spills in `k42_dsp5::emit_mix_loop`). |
+| `k.eval_stereo(s)` | Eagerly evaluate both lanes of a `StereoSig` (`StmtOp::Eval`). | Stereo counterpart to `k.eval(v)`. |
 
 ### Slot & Ring Access (`Slot`, `Ring<N>`)
 
@@ -123,9 +125,29 @@ Plain `f64` literals convert automatically via `IntoSig`. BMC RAW format represe
 | `sig.floor()` | Round `sig` toward `-infinity` (`floor`). | 1 cycle. |
 | `sig.ceil()` | Round `sig` toward `+infinity` (`ceil`). | 1 cycle. |
 | `sig.sign()` | Extract sign of `sig` (`sign`). | 1 cycle. |
+| `sig.frac()` | Fractional part via Unit-B `f4` (`frac`). | 1 cycle. |
+| `sig.floor_q14()` | Q14 floor via Unit-B `f4` (`floor_q14`). | 1 cycle. |
 
-### Division, Splits & DSP6-Only Special Function Units (`Sig`, `KernelBuilder`)
-All `recip_seed`, `sqrt_split`, `exp_split`, `log2_split`, and `dsp6_env_*` ops require **DSP6 (`DSPM`)** and will fail `System::link()` if placed on `DSP0..5`.
+### Index Registers (`h4..h7`), Indexed & Indirect Transfers (`KernelBuilder`)
+
+| Function | Description | Constraints / Nuances |
+|---|---|---|
+| `k.set_hreg(hreg, val)` | Load `val` into hidden index register `H4..H7` (`hset`). | Stride is `0x0004_0000` per word slot. Cannot co-issue with `setflags` or `f5`/`f6(Y>=8)` (H-pipe mutex). |
+| `k.load_indexed(bank, hreg, offset)` | Load `bank[hreg + offset]` (6-bit offset). | Bank 0/1 (`0x20..0x2f` / `0x60..0x6f`), Bank 2 (`ldb2_8a`), Bank 4 (`ldb4idx_h4`), Bank 5 (`ldb5`/`ldb5h7`), Bank 6 (`ldb6idx_h7`). |
+| `k.load_indexed_post_inc(bank, hreg, offset)` | Load `bank[hreg + offset]` and post-increment `hreg += 1`. | Bank 0/1 `0x30..0x3f` / `0x70..0x7f` (incl. `ldb1_70`). |
+| `k.load_indexed10(bank, hreg, offset)` / `load_indexed_post_inc10(...)` | 10-bit offset indexed load (`ldf` on Bank 5). | On DSP5, `ldf`/`stf` compute full 11-bit `(h + imm10) & 0x7ff` (Law 33 — no 10-bit wrap). |
+| `k.store_indexed(bank, hreg, offset, val)` | Store `val` to `bank[hreg + offset]` (6-bit offset). | Includes `stb5`/`stb5h7` (`mode = 222/223`, `R >= 8`). |
+| `k.store_indexed_post_inc(bank, hreg, offset, val)` | Store `val` to `bank[hreg + offset]` and post-increment `hreg += 1`. | Includes `stb2_8c` and Bank 0/1 `0x30..0x3f` / `0x70..0x7f` (incl. `stb1_70`). |
+| `k.store_indexed10(bank, hreg, offset, val)` / `store_indexed_post_inc10(...)` | 10-bit offset indexed store (`stf` on Bank 5). | Full 11-bit `(h + imm10) & 0x7ff` on DSP5 (Law 33). |
+| `k.store_indexed_if(cond, bank, hreg, offset, val)` / `store_indexed_post_inc_if(...)` | Predicated indexed store (`cond` unit skip mask). | — |
+| `k.store_indexed_pair(bank, hreg, offset, val)` | Paired indexed store hint (gated off by default: `ExportConfig::pair_indexed_stores = false`). | Bare dual-`stb2_8c` bundles alias to 1 word on DSP5 silicon. |
+| `k.load_reg_indirect(bank, addr)` | Register-indirect load (`ldreg_bN`). | — |
+| `k.store_reg_indirect(bank, addr, val)` | Register-indirect store (`streg_bN`). | Emitter handles `R`/`Y` swap + `+ 8` (Law 35). |
+| `k.read_f5(y)` | Read `hreg` / F5 source (`f5 rD, -rY`, e.g. `y = 9` reads `h5`). | Shares shifter/H-pipe mutex with `cmp` and `hset`. |
+| `k.add_h_mod512(val, hreg)` | Add hidden index register `h4..h7` via `f6 rD, -r4..-r7` (`0x8f6c..0x8f6f`). | Silicon-verified on DSP2 for all four selectors (`h4..h7`); `f6(Y>=8)` shares H-pipe mutex with `hset`. |
+
+### Division, Splits & Special Function Units (`Sig`, `KernelBuilder`)
+`recip_seed`, `sqrt_split`, `log2_split`, and `dsp6_env_*` require **DSP6 (`DSPM`)** and will fail `System::link()` if placed on `DSP0..5`. Note that `exp_split` (`expsplit`) is **also live-verified on DSP0** (`k1_dsp0`).
 
 | Function | Description | Constraints / Nuances |
 |---|---|---|
@@ -135,10 +157,35 @@ All `recip_seed`, `sqrt_split`, `exp_split`, `log2_split`, and `dsp6_env_*` ops 
 | `sig.div(den)` | Full 4-instruction hardware division (`div_seed` + 3× `Sig::newton`). | Costs 4 cycles sequentially; avoid inside tight inner loops if `recip_seed` (DSP6) or pre-inverted params work. |
 | `sig.recip_seed()` | Hardware reciprocal seed (`recipseed`), returning 3 split values. | **DSP6 only**; both `rD` and `rD+1` ready at `delta = 1`, 1/cycle pipelined. |
 | `sig.sqrt_split()` | Hardware square-root split (`sqrtsplit`), returning 3 split values. | **DSP6 only**; ready at `delta = 1`, 1/cycle pipelined. |
-| `sig.exp_split()` | Hardware base-2 exponential split (`expsplit`), returning 2 split values. | **DSP6 only**; ready at `delta = 1`, 1/cycle pipelined. |
+| `sig.exp_split()` | Hardware base-2 exponential split (`expsplit`), returning 2 split values. | **DSP6 & DSP0** (`k1_dsp0`); ready at `delta = 1`, single-issue (`<= 1`/cycle on DSP0). |
 | `sig.log2_split()` | Hardware base-2 logarithm split (`log2split`), returning 2 split values. | **DSP6 only**; ready at `delta = 1`, 1/cycle pipelined. |
 | `k.dsp6_env_write(ch, reg, v)` | Write `v` to DSP6 envelope hardware channel `ch` register `reg`. | **DSP6 only**; side-effecting peripheral write. |
 | `k.dsp6_env_write_if(cond, ch, reg, v)` | Conditionally write `v` to DSP6 envelope channel `ch` register `reg`. | **DSP6 only**; predicated via `cond` unit. |
+
+### Stereo Pairs, Layout Tables & Views (`src/stereo.rs`)
+
+Prefer named layout tables over `k.slot(base + i)` arithmetic (see `mc-1r1/dsp/k42_layout.rs`, `k1_dsp0.rs`, `k2_dsp2.rs`):
+
+| Type | Purpose |
+|---|---|
+| `StereoSig(pub [Sig; 2])` | Pair of `Sig` values with elementwise arithmetic (`+`, `-`, `*`, unary `-`), `new`, `splat`, `l`/`r`, `swap`, `round`, `abs`, `clamp`, `clamp_unit`, `min`/`max`, `shl`/`shr`, `wrap`/`tri`/`mod2`, `floor`/`ceil`/`sign`, `div`, `lerp`, `rot2x2(diag, cross)`, `select`, and `map`. |
+| `Cells` / `CellsView` | Named contiguous mono cell range (`Cells::at(base, len)`). |
+| `StereoCells` / `StereoView` | Named stereo cell range: `at(base, len)` (block L then R), `interleaved(base, len)` (L,R,L,R), `pair(base)` (adjacent pair), or `split(l_base, r_base, len, l_stride, r_stride)` (cross-bank L/R runs). |
+| `ParamsCells` / `ParamsView` | Read-only named parameter bank range (`ParamsCells::at(base, len)`). |
+| `FoldCells` | Modulo-folded coefficient table (`base + i % len`, accessed via `k.slot_folded`). |
+| `IndexedView` / `StereoIndexedView` | `h4..h7`-indexed mono or stereo views (`get`/`set` emit `ldidx`/`stidx` or 10-bit `ldf`/`stf`). |
+| `RelocCellsView` | Relocatable `MemRef`-backed cell view for `System::link()` modules. |
+
+### Reusable DSP Combinators (`src/combinators.rs`)
+
+| Helper | Description |
+|---|---|
+| `dot2` / `dot2_stereo` | 2-tap multiply-accumulate (`a*c0 + b*c1`). |
+| `sum` / `sum_stereo` | Sum slice of `Sig` / `StereoSig`. |
+| `one_pole` / `one_pole_stereo` / `OnePole` / `StereoOnePole` | One-pole smoother / lowpass. |
+| `DelayLine` / `StereoDelayLine` / `IndexedDelayLine` / `StereoIndexedDelayLine` | Fixed or `hreg`-indexed delay-line state helpers. |
+| `schroeder_allpass` / `schroeder_allpass_stereo` / `Allpass` / `StereoAllpass` | Schroeder allpass stage helpers. |
+| `StereoBiquadCoeffs` / `StereoBiquad` | Paired stereo Direct-Form-I biquad wrapper. |
 
 ### Delay Taps, Biquad Helpers & Opaque Escape Hatches
 
@@ -171,11 +218,14 @@ All `recip_seed`, `sqrt_split`, `exp_split`, `log2_split`, and `dsp6_env_*` ops 
 
 ## 4. How Rust Translates to Scheduled Microcode
 
-1. **Lazy expression fusion:** Writing `a * c0 + b * c1 + acc` builds an expression DAG. Without `.round()`, `edsl.rs` fuses sum-of-products into single `mac_p1` / `mac_p1w*` / `mac_p1p2*` / `mad` / `ymacd` instructions (in full Q63.64 internal precision). Calling `.round()` inserts an `Expr::Barrier`, forcing a rounded register result at that point.
-2. **Register pressure & spilling (`src/sched_export.rs`):** The BMC DSP has 8 general registers (`r0..r7`). If live values exceed 8, Belady rematerialization/spilling automatically recomputes cheap constants/loads or spills to scratch before scheduling.
-3. **VLIW packing (`sched/cpsat_sched.py` → `sched/emit_asm.py`):** CP-SAT packs independent ops into multi-unit bundles (`M, A, B, T, C`) subject to hardware constraints:
+1. **Lazy expression fusion & eager `eval`:** Writing `a * c0 + b * c1 + acc` builds an expression DAG. Without `.round()`, `edsl.rs` fuses sum-of-products into single `mac_p1` / `mac_p1w*` / `mac_p1p2*` / `mad` / `ymacd` instructions (in full Q63.64 internal precision). Calling `.round()` inserts an `Expr::Barrier`, forcing a rounded register result at that point. In register-accumulating loops, call `k.eval(acc)` / `k.eval_stereo(acc)` per iteration so lazy `Sig` trees don't stay live until the post-loop store.
+2. **Register pressure, spilling & `shadow_spill` (`src/sched_export.rs`):** The BMC DSP has 8 general registers (`r0..r7`). When live values exceed 8, Belady rematerialization/spilling runs before scheduling; `shadow_spill` (default ON, `DSP_SHADOW_SPILL=0` to disable) uses Unit-B `f6` SAVE/POP within the exact depth-3 per-register shift-register law (`MAX_F6_DEPTH = 3`). Pressure-gated `fuse_ymacd` (default ON, `DSP_FUSE_YMACD=0` to disable) folds eligible `Mul+Add` pairs into `ymacd`.
+3. **VLIW packing (`sched/cpsat_sched.py` → `sched/emit_asm.py`, `SCHED_MODEL_VERSION = 8`):** CP-SAT packs independent ops into multi-unit bundles (`M, A, B, T, C`) subject to live-verified hardware constraints:
    - Shared **2-multiplier budget** across `M` and `A` (`sum(mul_units) <= 2` per cycle: 2-product MACs cannot co-issue with `mul`/`mad`/`ymacd`).
-   - Per-bank transfer port limits: `<= 2` reads and `<= 2` writes per cycle on Banks `0/1/3/6`, and `<= 1` read per cycle on Bank `5` (`DPC`).
+   - Per-bank transfer port limits: `<= 2R / <= 2W` per cycle on Banks `0/1/3/6`, **`<= 1R / <= 1W`** per cycle on Bank `4` (`MXM`), and **`<= 1R / <= 1W`** per cycle on Bank `5` (`DPC`).
+   - Single-issue & mutex rules: `<= 1`/cycle for `min`/`max`/`absy`/`absx`/`absxy`/`expsplit`; `cmp | f5`, `cmp | max`, `hset | setflags`, and `f5`/`f6(Y>=8) | hset` are mutually exclusive in a cycle.
+   - `call` / `call_if_else` delay-slot guard (Law 31): `link_program.py` steers `PC+1` writes off callee-clobbered registers.
+   - Cross-block `k.branch_val` SSA parameters are materialized via `param_binds` and exact CP-SAT fallback for small successor blocks.
    - Slot-array byte-start limits and `asm.py` assembly using `quarantine = "off"` (`exact`/`measured` variants only).
 
 ---
@@ -185,7 +235,8 @@ All `recip_seed`, `sqrt_split`, `exp_split`, `log2_split`, and `dsp6_env_*` ops 
 - **No Rust `if`/`for`/`while` on `Sig` values:** Rust control flow runs on the host while *building* the kernel, not on the DSP. Use `select`, `set_if`, `k.branch`, or `k.branch_val` for runtime conditions. (Static Rust `for` loops over fixed arrays/channels *are* fine and unroll cleanly.)
 - **Don't omit `.round()` on stage boundaries:** Fusing across a rounding point changes intermediate precision; keep `.round()` wherever the algorithm (or stock kernel) quantizes before clamping, multiplying, or storing.
 - **Don't hoard >8 live `Sig`s unnecessarily:** Keeping many intermediate values live across unrelated stages forces spills/remats and hurts bundle density.
-- **Don't use DSP6-only ops on DSP0–5:** `recip_seed`, `sqrt_split`, `exp_split`, `log2_split`, and `dsp6_env_write` only exist on DSP6 (`System::link()` checks core capabilities).
+- **Don't accumulate lazy `Sig` trees across loop iterations:** Call `k.eval` / `k.eval_stereo` on loop-carried accumulators so intermediates don't inflate `peak_live` and cause spills.
+- **Don't use DSP6-only ops on DSP0–5:** `recip_seed`, `sqrt_split`, `log2_split`, and `dsp6_env_write` only exist on DSP6 (`expsplit` is also supported on DSP0).
 - **Avoid `k.opaque(...)` for normal code:** Only use it as a temporary escape hatch for unbridged hardware ops; it blocks optimization and scheduling freedom.
 
 ---

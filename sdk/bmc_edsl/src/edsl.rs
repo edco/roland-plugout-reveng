@@ -692,36 +692,50 @@ impl KernelBuilder {
     // --- Relocatable symbolic declarations (resolved by `DspSystem::link`) ---
 
     pub fn state(&mut self, name: &str) -> Slot {
-        self.sym_slice::<1>(name, SlotRole::State, false)[0]
+        self.sym_slice::<1>(name, SlotRole::State, false, None)[0]
     }
 
     pub fn state_array<const N: usize>(&mut self, name: &str) -> [Slot; N] {
-        self.sym_slice(name, SlotRole::State, false)
+        self.sym_slice(name, SlotRole::State, false, None)
+    }
+
+    /// Declare a persistent stereo state pair split across Bank 0 (L) and Bank 1 (R),
+    /// giving 4R/4W per cycle instead of saturating Bank 0's 2R/2W port cap.
+    pub fn state_stereo_split(&mut self, name: &str) -> [Slot; 2] {
+        let l = self.sym_slice::<1>(&format!("{name}_l"), SlotRole::State, false, Some(MemBank::Bank0))[0];
+        let r = self.sym_slice::<1>(&format!("{name}_r"), SlotRole::State, false, Some(MemBank::Bank1))[0];
+        [l, r]
+    }
+
+    /// Declare `N` contiguous persistent state slots placed in Bank 1 (e.g. right lane
+    /// of a split stereo state array).
+    pub fn state_array_bank1<const N: usize>(&mut self, name: &str) -> [Slot; N] {
+        self.sym_slice(name, SlotRole::State, false, Some(MemBank::Bank1))
     }
 
     pub fn state_ring<const N: usize>(&mut self, name: &str) -> Ring<N> {
-        let slots = self.sym_slice::<N>(name, SlotRole::State, true);
+        let slots = self.sym_slice::<N>(name, SlotRole::State, true, None);
         Ring { refs: slots.map(Slot::mem_ref) }
     }
 
     pub fn param(&mut self, name: &str) -> Slot {
-        self.sym_slice::<1>(name, SlotRole::Param, false)[0]
+        self.sym_slice::<1>(name, SlotRole::Param, false, None)[0]
     }
 
     pub fn scratch(&mut self, name: &str) -> Slot {
-        self.sym_slice::<1>(name, SlotRole::Scratch, false)[0]
+        self.sym_slice::<1>(name, SlotRole::Scratch, false, None)[0]
     }
 
     pub fn table<const N: usize>(&mut self, name: &str) -> [Slot; N] {
-        self.sym_slice(name, SlotRole::Table, false)
+        self.sym_slice(name, SlotRole::Table, false, None)
     }
 
     pub fn bus_in<const N: usize>(&mut self, name: &str) -> [Slot; N] {
-        self.sym_slice(name, SlotRole::BusIn, false)
+        self.sym_slice(name, SlotRole::BusIn, false, None)
     }
 
     pub fn bus_out<const N: usize>(&mut self, name: &str) -> [Slot; N] {
-        self.sym_slice(name, SlotRole::BusOut, false)
+        self.sym_slice(name, SlotRole::BusOut, false, None)
     }
 
     /// Shorthand for a single-channel `BusIn` slot (`k.bus_in::<1>(name)[0]`).
@@ -735,7 +749,13 @@ impl KernelBuilder {
         slot.set(val);
     }
 
-    fn sym_slice<const N: usize>(&mut self, name: &str, role: SlotRole, ring_shift: bool) -> [Slot; N] {
+    fn sym_slice<const N: usize>(
+        &mut self,
+        name: &str,
+        role: SlotRole,
+        ring_shift: bool,
+        preferred_bank: Option<MemBank>,
+    ) -> [Slot; N] {
         assert!(N > 0 && N <= u16::MAX as usize);
         let id = with_ctx(|c| {
             let id = SymSlotId(c.sym_slots.len() as u32);
@@ -745,6 +765,7 @@ impl KernelBuilder {
                 role,
                 count: N as u16,
                 ring_shift,
+                preferred_bank,
             });
             id
         });

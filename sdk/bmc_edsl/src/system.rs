@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 
 use crate::ir::{
     CoreKind, Kernel, MemAddr, MemBank, MemRef, Op, PokedDecl, PokedId, RingShift, SlotRole,
-    SymSlotId,
+    SymSlotDecl, SymSlotId,
 };
+use crate::mc101_layout;
 use crate::numfmt::{DspWord, ImmWidth};
+use crate::program::Program;
 
 // =============================================================================
 // 1. Hardware Topology Constants (7-Core, 3-Stage + DSPM Architecture)
@@ -13,8 +15,8 @@ use crate::numfmt::{DspWord, ImmWidth};
 pub const BANK_WORDS: usize = 0x2000; // 8192 words per bank (13-bit offset)
 
 /// Fixed DAC stereo output slots in IOMD0 (Bank 3).
-pub const DAC_OUT_L: u16 = 0x6020;
-pub const DAC_OUT_R: u16 = 0x6021;
+pub const DAC_OUT_L: u16 = mc101_layout::DAC_OUT_L;
+pub const DAC_OUT_R: u16 = mc101_layout::DAC_OUT_R;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[repr(u8)]
@@ -46,18 +48,21 @@ pub enum IomdWindow {
 impl IomdWindow {
     pub const fn flat_range(self) -> (u16, u16) {
         match self {
-            Self::Iomd0 => (0x6000, 0x60BF),
-            Self::Iomd1 => (0x60C0, 0x60DF),
-            Self::Iomd2 => (0x60E0, 0x60FF),
+            Self::Iomd0 => mc101_layout::IOMD0_RANGE,
+            Self::Iomd1 => mc101_layout::IOMD1_RANGE,
+            Self::Iomd2 => mc101_layout::IOMD2_RANGE,
         }
     }
 
     pub const fn from_flat(flat: u16) -> Option<Self> {
-        match flat {
-            0x6000..=0x60BF => Some(Self::Iomd0),
-            0x60C0..=0x60DF => Some(Self::Iomd1),
-            0x60E0..=0x60FF => Some(Self::Iomd2),
-            _ => None,
+        if flat >= mc101_layout::IOMD0_RANGE.0 && flat <= mc101_layout::IOMD0_RANGE.1 {
+            Some(Self::Iomd0)
+        } else if flat >= mc101_layout::IOMD1_RANGE.0 && flat <= mc101_layout::IOMD1_RANGE.1 {
+            Some(Self::Iomd1)
+        } else if flat >= mc101_layout::IOMD2_RANGE.0 && flat <= mc101_layout::IOMD2_RANGE.1 {
+            Some(Self::Iomd2)
+        } else {
+            None
         }
     }
 
@@ -301,10 +306,22 @@ pub struct LinkedSegment {
     pub poke_relocs: Vec<PokeReloc>,
 }
 
+/// One concrete, relocated multi-section `Program` ready for `link_program.py`
+/// (zero `MemRef::Sym` left across `main` and all subroutines).
+#[derive(Clone, Debug)]
+pub struct LinkedProgram {
+    pub instance_name: String,
+    pub core: CoreId,
+    pub program: Program,
+    pub data_relocs: Vec<DataReloc>,
+    pub poke_relocs: Vec<PokeReloc>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LinkedCore {
     pub hw: CoreHwInfo,
     pub segments: Vec<LinkedSegment>,
+    pub programs: Vec<LinkedProgram>,
     pub ring_shifts: Vec<RingShift>,
 }
 
@@ -332,7 +349,87 @@ impl SystemBuild {
                     }
                 }
             }
+            for prog in &mut core.programs {
+                for p in &mut prog.poke_relocs {
+                    if let Some(&word_off) = placed.get(&(p.core, p.instance.clone(), p.poked_id)) {
+                        p.linked_prg_word_offset = Some(word_off);
+                    }
+                }
+            }
         }
+    }
+
+    /// Generate a `no_std`-friendly Rust module of typed constants for the ARM
+    /// host firmware (`mc-1r1/core1`) from `data_manifest` and `poke_manifest`.
+    pub fn emit_rust_bindings(&self, module_doc: &str) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for line in module_doc.lines() {
+            let _ = writeln!(out, "//! {line}");
+        }
+        if !module_doc.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("#![allow(dead_code)]\n\n");
+        out.push_str("// Data slot relocations (flat addr, bank, bank-local offset, word count).\n");
+        for d in &self.data_manifest {
+            let stem = format!(
+                "DSP{}_{}_{}",
+                d.core.index(),
+                sanitize_ident(&d.instance),
+                sanitize_ident(&d.name)
+            );
+            let _ = writeln!(out, "pub const {stem}_FLAT: u16 = 0x{:04x};", d.flat_addr);
+            let _ = writeln!(out, "pub const {stem}_BANK: u8 = {};", d.addr.bank.index());
+            let _ = writeln!(out, "pub const {stem}_OFF: u16 = 0x{:04x};", d.addr.offset);
+            let _ = writeln!(out, "pub const {stem}_LEN: u16 = {};", d.count);
+        }
+        if !self.poke_manifest.is_empty() {
+            out.push_str("\n/// Runtime-poked PRG RAM immediate metadata.\n");
+            out.push_str("pub mod pokes {\n");
+            for p in &self.poke_manifest {
+                let stem = format!(
+                    "DSP{}_{}_{}",
+                    p.core.index(),
+                    sanitize_ident(&p.instance),
+                    sanitize_ident(&p.name)
+                );
+                let width_bits: u8 = match p.width {
+                    ImmWidth::Imm16 => 16,
+                    ImmWidth::Imm24 => 24,
+                    ImmWidth::Imm32 => 32,
+                };
+                let _ = writeln!(out, "    pub const {stem}_WIDTH_BITS: u8 = {width_bits};");
+                let _ = writeln!(out, "    pub const {stem}_DEFAULT_RAW: u32 = 0x{:08x};", p.default.to_raw());
+                if let Some(off) = p.linked_prg_word_offset.or(p.stock_word_offset) {
+                    let _ = writeln!(out, "    pub const {stem}_PRG_WORD_OFF: u32 = 0x{off:x};");
+                }
+            }
+            out.push_str("}\n");
+        }
+        out
+    }
+}
+
+fn sanitize_ident(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_underscore = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "SLOT".into()
+    } else {
+        out
     }
 }
 
@@ -348,13 +445,23 @@ struct PendingInstance {
     bus_bindings: BTreeMap<String, BusHandle>,
 }
 
+struct PendingProgram {
+    instance_name: String,
+    core: CoreId,
+    program: Program,
+    bus_bindings: BTreeMap<String, BusHandle>,
+}
+
 pub struct DspSystem {
     iomd_used: Vec<bool>, // 0x6000..=0x60FF (256 slots)
     next_bus_id: u32,
     explicit_reserves: [Vec<(MemAddr, u16)>; 7],
     instances: Vec<PendingInstance>,
+    programs: Vec<PendingProgram>,
     /// Per-bank allocation windows (override if stock firmware reserves low offsets).
     pub bank_alloc_bounds: BTreeMap<MemBank, (u16, u16)>,
+    /// Optional per-core bank allocation bounds (populated by `DspSystem::for_mc101()`).
+    pub core_bank_bounds: BTreeMap<(CoreId, MemBank), (u16, u16)>,
 }
 
 impl DspSystem {
@@ -375,8 +482,34 @@ impl DspSystem {
             next_bus_id: 0,
             explicit_reserves: core::array::from_fn(|_| Vec::new()),
             instances: Vec::new(),
+            programs: Vec::new(),
             bank_alloc_bounds,
+            core_bank_bounds: BTreeMap::new(),
         }
+    }
+
+    /// Construct a `DspSystem` pre-configured with MC-101 shared platform reserved
+    /// ranges and per-core physical bank bounds from `mc101_layout`.
+    pub fn for_mc101() -> Self {
+        let mut sys = Self::new();
+        for core in CoreId::ALL {
+            for &(flat_start, count) in mc101_layout::RESERVED_RANGES {
+                sys.reserve_core_range(core, flat_start, count);
+            }
+            for b in [
+                MemBank::Bank0,
+                MemBank::Bank1,
+                MemBank::Bank4,
+                MemBank::Bank5,
+                MemBank::Bank6,
+                MemBank::Bank7,
+            ] {
+                if let Some(bounds) = mc101_layout::core_bank_alloc_bounds(core, b) {
+                    sys.core_bank_bounds.insert((core, b), bounds);
+                }
+            }
+        }
+        sys
     }
 
     /// Reference the hardware DAC stereo output bus (`IOMD0[6020..6021]`).
@@ -438,6 +571,33 @@ impl DspSystem {
         });
     }
 
+    /// Attach a lifted stock multi-section `Program` (all addresses already `MemRef::Fixed`).
+    pub fn add_stock_program(&mut self, core: CoreId, program: Program) {
+        let name = program.name.clone();
+        self.programs.push(PendingProgram {
+            instance_name: name,
+            core,
+            program,
+            bus_bindings: BTreeMap::new(),
+        });
+    }
+
+    /// Instantiate a relocatable multi-section `Program` onto a specific core.
+    pub fn add_program(
+        &mut self,
+        core: CoreId,
+        instance_name: impl Into<String>,
+        program: Program,
+        bus_bindings: BTreeMap<String, BusHandle>,
+    ) {
+        self.programs.push(PendingProgram {
+            instance_name: instance_name.into(),
+            core,
+            program,
+            bus_bindings,
+        });
+    }
+
     /// Instantiate a relocatable template kernel onto a specific core.
     pub fn add_instance(
         &mut self,
@@ -487,24 +647,15 @@ impl DspSystem {
             }
         }
         for inst in &self.instances {
-            let alloc = &mut allocs[inst.core.index()];
-            for blk in &inst.template.blocks {
-                for op_inst in &blk.insts {
-                    match &op_inst.op {
-                        Op::LoadDirect(MemRef::Fixed(a))
-                        | Op::StoreDirect { addr: MemRef::Fixed(a), .. } => {
-                            if a.bank != MemBank::Bank3 {
-                                alloc.reserve(*a, 1);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            reserve_kernel_fixed(&mut allocs[inst.core.index()], &inst.template);
+        }
+        for prog in &self.programs {
+            let alloc = &mut allocs[prog.core.index()];
+            if let Some(main) = &prog.program.main {
+                reserve_kernel_fixed(alloc, main);
             }
-            for ring in &inst.template.ring_shifts {
-                for &off in &ring.addrs {
-                    alloc.reserve(MemAddr { bank: ring.bank, offset: off }, 1);
-                }
+            for sub in &prog.program.subs {
+                reserve_kernel_fixed(alloc, &sub.kernel);
             }
         }
 
@@ -513,154 +664,26 @@ impl DspSystem {
         let mut linked_cores: [LinkedCore; 7] = core::array::from_fn(|i| LinkedCore {
             hw: CoreId::ALL[i].hw(),
             segments: Vec::new(),
+            programs: Vec::new(),
             ring_shifts: Vec::new(),
         });
         let mut data_manifest = Vec::new();
         let mut poke_manifest = Vec::new();
 
         for inst in self.instances {
-            if let Err(e) = check_core_capabilities(&inst.instance_name, inst.core, &inst.template) {
-                errors.push(e);
+            let Some((relocated, seg_data_relocs, seg_pokes, new_rings)) = link_one_kernel(
+                inst.core,
+                &inst.instance_name,
+                inst.template,
+                &inst.bus_bindings,
+                &mut allocs[inst.core.index()],
+                &self.bank_alloc_bounds,
+                &self.core_bank_bounds,
+                &mut iomd_writer,
+                &mut errors,
+            ) else {
                 continue;
-            }
-
-            // Resolve every `SymSlotDecl` to a concrete base `MemAddr`.
-            let mut sym_map: BTreeMap<SymSlotId, (MemAddr, u16)> = BTreeMap::new();
-            let mut seg_data_relocs = Vec::new();
-            let mut new_rings = inst.template.ring_shifts.clone();
-
-            for decl in &inst.template.sym_slots {
-                match decl.role {
-                    SlotRole::BusIn | SlotRole::BusOut => {
-                        let Some(&bus) = inst.bus_bindings.get(&decl.name) else {
-                            errors.push(LinkError::UnboundBusPort {
-                                instance: inst.instance_name.clone(),
-                                port: decl.name.clone(),
-                            });
-                            continue;
-                        };
-                        if bus.count != decl.count {
-                            errors.push(LinkError::BusWidthMismatch {
-                                instance: inst.instance_name.clone(),
-                                port: decl.name.clone(),
-                                expected: decl.count,
-                                got: bus.count,
-                            });
-                            continue;
-                        }
-                        if decl.role == SlotRole::BusOut {
-                            for ch in 0..bus.count {
-                                let flat = bus.flat_addr + ch;
-                                check_iomd_write(
-                                    &inst.instance_name,
-                                    inst.core,
-                                    flat,
-                                    &mut iomd_writer,
-                                    &mut errors,
-                                );
-                            }
-                        }
-                        let base = MemAddr::from_flat(bus.flat_addr);
-                        sym_map.insert(decl.id, (base, decl.count));
-                        seg_data_relocs.push(DataReloc {
-                            core: inst.core,
-                            instance: inst.instance_name.clone(),
-                            name: decl.name.clone(),
-                            role: decl.role,
-                            addr: base,
-                            flat_addr: bus.flat_addr,
-                            count: decl.count,
-                        });
-                    }
-                    SlotRole::State | SlotRole::Param | SlotRole::Scratch | SlotRole::Table => {
-                        let bank = match decl.role {
-                            SlotRole::State => MemBank::Bank0,
-                            SlotRole::Param => MemBank::Bank6,
-                            SlotRole::Scratch => MemBank::Bank1,
-                            SlotRole::Table => MemBank::Bank5,
-                            _ => unreachable!(),
-                        };
-                        let (lo, hi) = self
-                            .bank_alloc_bounds
-                            .get(&bank)
-                            .copied()
-                            .unwrap_or((0, (BANK_WORDS - 1) as u16));
-                        let Some(base) = allocs[inst.core.index()].alloc_range(bank, decl.count, lo, hi) else {
-                            errors.push(LinkError::OutOfBankSpace {
-                                instance: inst.instance_name.clone(),
-                                core: inst.core,
-                                bank,
-                                requested: decl.count,
-                            });
-                            continue;
-                        };
-                        sym_map.insert(decl.id, (base, decl.count));
-                        if decl.ring_shift && decl.count > 1 {
-                            new_rings.push(RingShift {
-                                bank,
-                                addrs: (0..decl.count).map(|k| base.offset + k).collect(),
-                            });
-                        }
-                        seg_data_relocs.push(DataReloc {
-                            core: inst.core,
-                            instance: inst.instance_name.clone(),
-                            name: decl.name.clone(),
-                            role: decl.role,
-                            addr: base,
-                            flat_addr: base.to_flat(),
-                            count: decl.count,
-                        });
-                    }
-                }
-            }
-
-            // Rewrite all `MemRef::Sym` -> `MemRef::Fixed` and audit fixed IOMD stores.
-            let mut relocated = inst.template;
-            relocated.name = inst.instance_name.clone();
-            relocated.ring_shifts = new_rings.clone();
-
-            for blk in &mut relocated.blocks {
-                for ir_inst in &mut blk.insts {
-                    match &mut ir_inst.op {
-                        Op::LoadDirect(r) => {
-                            if let Err(e) = resolve_memref(&inst.instance_name, r, &sym_map) {
-                                errors.push(e);
-                            }
-                        }
-                        Op::StoreDirect { addr, .. } => {
-                            if let Err(e) = resolve_memref(&inst.instance_name, addr, &sym_map) {
-                                errors.push(e);
-                            } else if let MemRef::Fixed(a) = *addr {
-                                if a.bank == MemBank::Bank3 {
-                                    check_iomd_write(
-                                        &inst.instance_name,
-                                        inst.core,
-                                        a.to_flat(),
-                                        &mut iomd_writer,
-                                        &mut errors,
-                                    );
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            let seg_pokes: Vec<PokeReloc> = relocated
-                .poked_imms
-                .iter()
-                .map(|p: &PokedDecl| PokeReloc {
-                    core: inst.core,
-                    instance: inst.instance_name.clone(),
-                    name: p.name.clone(),
-                    poked_id: p.id,
-                    width: p.width,
-                    default: p.default,
-                    stock_word_offset: p.stock_word_offset,
-                    linked_prg_word_offset: None,
-                })
-                .collect();
+            };
 
             data_manifest.extend(seg_data_relocs.iter().cloned());
             poke_manifest.extend(seg_pokes.iter().cloned());
@@ -676,6 +699,68 @@ impl DspSystem {
             });
         }
 
+        for pending in self.programs {
+            let mut program = pending.program;
+            let mut prog_data_relocs = Vec::new();
+            let mut prog_pokes = Vec::new();
+            let mut prog_rings = Vec::new();
+
+            if let Some(main) = program.main.take() {
+                if let Some((k, d, p, r)) = link_one_kernel(
+                    pending.core,
+                    &pending.instance_name,
+                    main,
+                    &pending.bus_bindings,
+                    &mut allocs[pending.core.index()],
+                    &self.bank_alloc_bounds,
+                    &self.core_bank_bounds,
+                    &mut iomd_writer,
+                    &mut errors,
+                ) {
+                    prog_data_relocs.extend(d);
+                    prog_pokes.extend(p);
+                    prog_rings.extend(r);
+                    program.main = Some(k);
+                }
+            }
+
+            let mut new_subs = Vec::with_capacity(program.subs.len());
+            for mut sub in program.subs {
+                let sub_inst = format!("{}__{}", pending.instance_name, sub.name);
+                if let Some((k, d, p, r)) = link_one_kernel(
+                    pending.core,
+                    &sub_inst,
+                    sub.kernel,
+                    &pending.bus_bindings,
+                    &mut allocs[pending.core.index()],
+                    &self.bank_alloc_bounds,
+                    &self.core_bank_bounds,
+                    &mut iomd_writer,
+                    &mut errors,
+                ) {
+                    prog_data_relocs.extend(d);
+                    prog_pokes.extend(p);
+                    prog_rings.extend(r);
+                    sub.kernel = k;
+                    new_subs.push(sub);
+                }
+            }
+            program.subs = new_subs;
+
+            data_manifest.extend(prog_data_relocs.iter().cloned());
+            poke_manifest.extend(prog_pokes.iter().cloned());
+
+            let lc = &mut linked_cores[pending.core.index()];
+            lc.ring_shifts.extend(prog_rings);
+            lc.programs.push(LinkedProgram {
+                instance_name: pending.instance_name,
+                core: pending.core,
+                program,
+                data_relocs: prog_data_relocs,
+                poke_relocs: prog_pokes,
+            });
+        }
+
         if errors.is_empty() {
             Ok(SystemBuild {
                 cores: linked_cores,
@@ -686,6 +771,202 @@ impl DspSystem {
             Err(errors)
         }
     }
+}
+
+fn reserve_kernel_fixed(alloc: &mut BankAllocator, kernel: &Kernel) {
+    for blk in &kernel.blocks {
+        for op_inst in &blk.insts {
+            match &op_inst.op {
+                Op::LoadDirect(MemRef::Fixed(a))
+                | Op::StoreDirect { addr: MemRef::Fixed(a), .. } => {
+                    if a.bank != MemBank::Bank3 {
+                        alloc.reserve(*a, 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for ring in &kernel.ring_shifts {
+        for &off in &ring.addrs {
+            alloc.reserve(MemAddr { bank: ring.bank, offset: off }, 1);
+        }
+    }
+}
+
+/// Bank-port-aware allocation helper: prefers compact 2-word encoding windows
+/// (`DPC_COMPACT_RANGE` for Bank 5, `DT0/DT1_PAGE_REL_RANGE` for Banks 0/1)
+/// before falling back to the full allowed `(lo, hi)` bounds.
+fn alloc_preferred(
+    alloc: &mut BankAllocator,
+    bank: MemBank,
+    count: u16,
+    lo: u16,
+    hi: u16,
+) -> Option<MemAddr> {
+    let preferred_window = match bank {
+        MemBank::Bank5 => Some((
+            mc101_layout::DPC_COMPACT_RANGE.0 & 0x1fff,
+            mc101_layout::DPC_COMPACT_RANGE.1 & 0x1fff,
+        )),
+        MemBank::Bank0 => Some(mc101_layout::DT0_PAGE_REL_RANGE),
+        MemBank::Bank1 => Some(mc101_layout::DT1_PAGE_REL_RANGE),
+        _ => None,
+    };
+    if let Some((plo, phi)) = preferred_window {
+        let wlo = plo.max(lo);
+        let whi = phi.min(hi);
+        if wlo <= whi {
+            if let Some(addr) = alloc.alloc_range(bank, count, wlo, whi) {
+                return Some(addr);
+            }
+        }
+    }
+    alloc.alloc_range(bank, count, lo, hi)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn link_one_kernel(
+    core: CoreId,
+    instance_name: &str,
+    template: Kernel,
+    bus_bindings: &BTreeMap<String, BusHandle>,
+    alloc: &mut BankAllocator,
+    bank_alloc_bounds: &BTreeMap<MemBank, (u16, u16)>,
+    core_bank_bounds: &BTreeMap<(CoreId, MemBank), (u16, u16)>,
+    iomd_writer: &mut BTreeMap<u16, CoreId>,
+    errors: &mut Vec<LinkError>,
+) -> Option<(Kernel, Vec<DataReloc>, Vec<PokeReloc>, Vec<RingShift>)> {
+    if let Err(e) = check_core_capabilities(instance_name, core, &template) {
+        errors.push(e);
+        return None;
+    }
+
+    let mut sym_map: BTreeMap<SymSlotId, (MemAddr, u16)> = BTreeMap::new();
+    let mut seg_data_relocs = Vec::new();
+    let mut new_rings = template.ring_shifts.clone();
+
+    for decl in &template.sym_slots {
+        let decl: &SymSlotDecl = decl;
+        match decl.role {
+            SlotRole::BusIn | SlotRole::BusOut => {
+                let Some(&bus) = bus_bindings.get(&decl.name) else {
+                    errors.push(LinkError::UnboundBusPort {
+                        instance: instance_name.into(),
+                        port: decl.name.clone(),
+                    });
+                    continue;
+                };
+                if bus.count != decl.count {
+                    errors.push(LinkError::BusWidthMismatch {
+                        instance: instance_name.into(),
+                        port: decl.name.clone(),
+                        expected: decl.count,
+                        got: bus.count,
+                    });
+                    continue;
+                }
+                if decl.role == SlotRole::BusOut {
+                    for ch in 0..bus.count {
+                        check_iomd_write(instance_name, core, bus.flat_addr + ch, iomd_writer, errors);
+                    }
+                }
+                let base = MemAddr::from_flat(bus.flat_addr);
+                sym_map.insert(decl.id, (base, decl.count));
+                seg_data_relocs.push(DataReloc {
+                    core,
+                    instance: instance_name.into(),
+                    name: decl.name.clone(),
+                    role: decl.role,
+                    addr: base,
+                    flat_addr: bus.flat_addr,
+                    count: decl.count,
+                });
+            }
+            SlotRole::State | SlotRole::Param | SlotRole::Scratch | SlotRole::Table => {
+                let bank = decl.preferred_bank.unwrap_or(match decl.role {
+                    SlotRole::State => MemBank::Bank0,
+                    SlotRole::Param => MemBank::Bank6,
+                    SlotRole::Scratch => MemBank::Bank1,
+                    SlotRole::Table => MemBank::Bank5,
+                    _ => unreachable!(),
+                });
+                let (lo, hi) = core_bank_bounds
+                    .get(&(core, bank))
+                    .or_else(|| bank_alloc_bounds.get(&bank))
+                    .copied()
+                    .unwrap_or((0, (BANK_WORDS - 1) as u16));
+                let Some(base) = alloc_preferred(alloc, bank, decl.count, lo, hi) else {
+                    errors.push(LinkError::OutOfBankSpace {
+                        instance: instance_name.into(),
+                        core,
+                        bank,
+                        requested: decl.count,
+                    });
+                    continue;
+                };
+                sym_map.insert(decl.id, (base, decl.count));
+                if decl.ring_shift && decl.count > 1 {
+                    new_rings.push(RingShift {
+                        bank,
+                        addrs: (0..decl.count).map(|k| base.offset + k).collect(),
+                    });
+                }
+                seg_data_relocs.push(DataReloc {
+                    core,
+                    instance: instance_name.into(),
+                    name: decl.name.clone(),
+                    role: decl.role,
+                    addr: base,
+                    flat_addr: base.to_flat(),
+                    count: decl.count,
+                });
+            }
+        }
+    }
+
+    let mut relocated = template;
+    relocated.name = instance_name.into();
+    relocated.ring_shifts = new_rings.clone();
+
+    for blk in &mut relocated.blocks {
+        for ir_inst in &mut blk.insts {
+            match &mut ir_inst.op {
+                Op::LoadDirect(r) => {
+                    if let Err(e) = resolve_memref(instance_name, r, &sym_map) {
+                        errors.push(e);
+                    }
+                }
+                Op::StoreDirect { addr, .. } => {
+                    if let Err(e) = resolve_memref(instance_name, addr, &sym_map) {
+                        errors.push(e);
+                    } else if let MemRef::Fixed(a) = *addr {
+                        if a.bank == MemBank::Bank3 {
+                            check_iomd_write(instance_name, core, a.to_flat(), iomd_writer, errors);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let seg_pokes: Vec<PokeReloc> = relocated
+        .poked_imms
+        .iter()
+        .map(|p: &PokedDecl| PokeReloc {
+            core,
+            instance: instance_name.into(),
+            name: p.name.clone(),
+            poked_id: p.id,
+            width: p.width,
+            default: p.default,
+            stock_word_offset: p.stock_word_offset,
+            linked_prg_word_offset: None,
+        })
+        .collect();
+
+    Some((relocated, seg_data_relocs, seg_pokes, new_rings))
 }
 
 fn check_core_capabilities(instance: &str, core: CoreId, kernel: &Kernel) -> Result<(), LinkError> {

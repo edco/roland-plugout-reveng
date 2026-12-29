@@ -57,6 +57,9 @@ pub struct SymSlotDecl {
     pub count: u16,
     /// If true (and `role == SlotRole::State`), the linker emits a `RingShift` over the slice.
     pub ring_shift: bool,
+    /// Optional bank override for bank-port-aware placement (e.g. `Some(MemBank::Bank1)`
+    /// for the right lane of a split stereo state pair, unlocking 4R/4W per cycle).
+    pub preferred_bank: Option<MemBank>,
 }
 
 // =============================================================================
