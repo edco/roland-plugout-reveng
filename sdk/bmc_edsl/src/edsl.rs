@@ -611,6 +611,26 @@ impl_lhs_ops!(f64, DspWord, Poked);
 pub struct KernelBuilder;
 
 impl KernelBuilder {
+    /// Eagerly materialize `v` at the current statement position in the IR.
+    ///
+    /// `Sig` expressions are lowered lazily at the point of their first sink
+    /// (`Slot::set`, `store_*`, `branch`, etc.). Inside register-accumulating
+    /// loops (e.g. `for i in 0..16 { o.set(i, v); acc = (acc + v * c).round(); }`),
+    /// calling `acc = k.eval((acc + v * c).round())` emits each accumulation
+    /// immediately while `v` is live instead of deferring the entire chain to
+    /// the post-loop store (which would otherwise hold all loop intermediates
+    /// live and trigger Belady spills). Emits zero extra IR instructions.
+    pub fn eval(&mut self, v: impl IntoSig) -> Sig {
+        let s = v.into_sig();
+        with_ctx(|c| c.stmt_val(StmtOp::Eval(s)))
+    }
+
+    /// Eagerly materialize both lanes of a [`crate::stereo::StereoSig`] at the
+    /// current statement position (see [`Self::eval`]).
+    pub fn eval_stereo(&mut self, s: crate::stereo::StereoSig) -> crate::stereo::StereoSig {
+        crate::stereo::StereoSig::new(self.eval(s.l()), self.eval(s.r()))
+    }
+
     // --- Fixed addresses (for lifted stock segments & fixed hardware endpoints) ---
 
     pub fn slot(&mut self, flat_addr: u16) -> Slot {
@@ -1260,6 +1280,8 @@ enum Expr {
 }
 
 enum StmtOp {
+    /// Eagerly materialize a `Sig` at this statement position (emits zero extra ops).
+    Eval(Sig),
     LoadDirect(MemRef),
     StoreDirect(MemRef, Sig),
     LoadIndexed(MemBank, HReg, u16, bool),
@@ -1672,7 +1694,7 @@ impl Lowerer {
             let b = BlockId(bi as u32);
             for st in &blk.stmts {
                 match &st.op {
-                    StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x, _)
+                    StmtOp::Eval(x) | StmtOp::StoreDirect(_, x) | StmtOp::StoreIndexed(_, _, _, x, _)
                     | StmtOp::LoadRegIndirect(_, x) | StmtOp::AddHMod512(x, _)
                     | StmtOp::ShadowSave(x) | StmtOp::ShadowPop(x) | StmtOp::ShadowPeek(x)
                     | StmtOp::SetHReg(_, x) | StmtOp::TapRequest(x, _, _)
@@ -1715,8 +1737,16 @@ impl Lowerer {
     }
 
     fn lower_stmt(&mut self, b: usize, si: usize) {
+        if let StmtOp::Eval(x) = self.st.blocks[b].stmts[si].op {
+            let vid = self.lower_val(x);
+            for sig in self.st.blocks[b].stmts[si].results.clone() {
+                self.cache[sig.0 as usize] = Some(vid);
+            }
+            return;
+        }
         let pred = self.st.blocks[b].stmts[si].pred;
         let op = match &self.st.blocks[b].stmts[si].op {
+            StmtOp::Eval(_) => unreachable!(),
             StmtOp::LoadDirect(r) => Op::LoadDirect(*r),
             StmtOp::StoreDirect(r, v) => { let (r, v) = (*r, *v); Op::StoreDirect { addr: r, val: Operand::Val(self.lower_val(v)) } }
             StmtOp::LoadIndexed(bk, h, o, pi) => Op::LoadIndexed { bank: *bk, hreg: *h, offset: *o, post_inc: *pi },
