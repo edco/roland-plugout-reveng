@@ -13466,8 +13466,9 @@
     "0x200": {
       "layout": "MMMCNNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMMC, replacing heuristic AAAAIIIIIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [12, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMMC, replacing heuristic AAAAIIIIIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [12, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "12": "measured",
         "13": "measured"
       }
@@ -13476,11 +13477,12 @@
       "layout": "MMACNN",
       "status": "inferred",
       "status_by_length": {
+        "6": "measured",
         "9": "measured",
         "10": "measured",
         "12": "measured"
       },
-      "$doc": "2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 10, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4."
+      "$doc": "2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 10, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities)."
     },
     "0x210": {
       "layout": "MMBBNN",
@@ -13687,8 +13689,9 @@
     "0x360": {
       "layout": "BBBT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (BBBT, replacing heuristic MAATNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (BBBT, replacing heuristic MAATNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=4 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "4": "measured",
         "6": "measured"
       }
     },
@@ -13756,16 +13759,18 @@
     "0x402": {
       "layout": "MMMBCTNNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMMBCT, replacing heuristic AAAAATRRRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMMBCT, replacing heuristic AAAAATRRRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=9 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "9": "measured",
         "15": "measured"
       }
     },
     "0x41a": {
       "layout": "MMABCTNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMABCT, replacing heuristic AAAAATRRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [13, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMABCT, replacing heuristic AAAAATRRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [13, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=8 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "8": "measured",
         "13": "measured",
         "14": "measured"
       }
@@ -13773,16 +13778,18 @@
     "0x428": {
       "layout": "MMACTNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMACT, replacing heuristic MMAATNNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMACT, replacing heuristic MMAATNNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "13": "measured"
       }
     },
     "0x434": {
       "layout": "MMBBBTTNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMBBBTT, replacing heuristic MMMAATTNNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMBBBTT, replacing heuristic MMMAATTNNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=9 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "9": "measured",
         "11": "measured",
         "15": "measured"
       }
@@ -13790,8 +13797,9 @@
     "0x436": {
       "layout": "MMBBBTTTNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMBBBTTT, replacing heuristic MMMAATTTNNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMBBBTTT, replacing heuristic MMMAATTTNNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=10 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "10": "measured",
         "13": "measured"
       }
     },
@@ -14119,8 +14127,9 @@
     "0x482": {
       "layout": "MAABCTN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MAABCT, replacing heuristic MAAACTN): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MAABCT, replacing heuristic MAAACTN): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "12": "measured"
       }
     },
@@ -14128,23 +14137,26 @@
       "layout": "MAACTN",
       "status": "inferred",
       "status_by_length": {
+        "6": "measured",
         "10": "measured"
       },
-      "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4."
+      "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities)."
     },
     "0x492": {
       "layout": "MAACTTN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MAACTT, replacing heuristic MAAATTNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MAACTT, replacing heuristic MAAATTNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "13": "measured"
       }
     },
     "0x49c": {
       "layout": "MABBBTTN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MABBBTT, replacing heuristic MMTTATTNNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [16] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MABBBTT, replacing heuristic MMTTATTNNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [16] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=8 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "8": "measured",
         "16": "measured"
       }
     },
@@ -14301,16 +14313,18 @@
     "0x4fa": {
       "layout": "MBBBTTN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MBBBTT, replacing heuristic MAAATTNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MBBBTT, replacing heuristic MAAATTNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "7": "measured",
         "9": "measured"
       }
     },
     "0x4fe": {
       "layout": "MBBBTTTTN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MBBBTTTT, replacing heuristic MMAATTTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (MBBBTTTT, replacing heuristic MMAATTTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=9 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "9": "measured",
         "14": "measured"
       }
     },
@@ -14472,8 +14486,9 @@
     "0x562": {
       "layout": "AAABCT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AAABCT, replacing heuristic MAAAATNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [8, 10, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AAABCT, replacing heuristic MAAAATNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [8, 10, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "6": "measured",
         "8": "measured",
         "10": "measured",
         "11": "measured"
@@ -14482,8 +14497,9 @@
     "0x564": {
       "layout": "AAABCTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AAABCTT, replacing heuristic MAAAATTNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AAABCTT, replacing heuristic MAAAATTNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "9": "measured"
       }
     },
@@ -14507,8 +14523,9 @@
     "0x56c": {
       "layout": "AAACCTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AAACCTT, replacing heuristic ATAACTTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AAACCTT, replacing heuristic ATAACTTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 39 (M+A>=3 with cond <cc>,1,2 both polarities).",
       "status_by_length": {
+        "7": "measured",
         "8": "measured"
       }
     },
@@ -14527,16 +14544,18 @@
     "0x57a": {
       "layout": "AABBBT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBT, replacing heuristic CAAAATRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBT, replacing heuristic CAAAATRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "6": "measured",
         "8": "measured"
       }
     },
     "0x57c": {
       "layout": "AABBBTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBTT, replacing heuristic CMAAATTNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 10, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBTT, replacing heuristic CMAAATTNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 10, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "7": "measured",
         "9": "measured",
         "10": "measured",
         "11": "measured"
@@ -14545,8 +14564,9 @@
     "0x57e": {
       "layout": "AABBBTTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBTTT, replacing heuristic MMAAATTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (AABBBTTT, replacing heuristic MMAAATTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=8 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "8": "measured",
         "11": "measured",
         "14": "measured"
       }
@@ -14795,24 +14815,27 @@
     "0x5d6": {
       "layout": "ABBBCTTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBCTTT, replacing heuristic AAAACTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBCTTT, replacing heuristic AAAACTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=8 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "8": "measured",
         "11": "measured"
       }
     },
     "0x5d8": {
       "layout": "ABBBT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBT, replacing heuristic ATAATR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBT, replacing heuristic ATAATR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=5 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "5": "measured",
         "6": "measured"
       }
     },
     "0x5da": {
       "layout": "ABBBTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBTT, replacing heuristic AAAATTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (ABBBTT, replacing heuristic AAAATTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "6": "measured",
         "8": "measured"
       }
     },
@@ -15062,24 +15085,27 @@
     "0x6a2": {
       "layout": "BBBCTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (BBBCTT, replacing heuristic AAAATTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (BBBCTT, replacing heuristic AAAATTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "6": "measured",
         "7": "measured"
       }
     },
     "0x6a4": {
       "layout": "BBBCTTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (BBBCTTT, replacing heuristic AATATTTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (BBBCTTT, replacing heuristic AATATTTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=7 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "7": "measured",
         "9": "measured"
       }
     },
     "0x6aa": {
       "layout": "BBBTTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (BBBTTT, replacing heuristic AATTTTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
+      "$doc": "2026-12-13 silicon-verified unit prefix (BBBTTT, replacing heuristic AATTTTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | 2026-12-30 DSP4 probe_classes.py verified body_len=6 under Law 40 (B>=3 with non_f6_B<=2).",
       "status_by_length": {
+        "6": "measured",
         "7": "measured"
       }
     },

@@ -73,7 +73,7 @@ MINMAX_MNEMS: frozenset[str] = frozenset(
 )
 # Bump whenever class table / per-cycle hardware constraints change so stage
 # cache entries from older scheduler models are never reused.
-SCHED_MODEL_VERSION = 9
+SCHED_MODEL_VERSION = 10
 SFU_MNEMS: frozenset[str] = frozenset(
     ("expsplit", "recipseed", "sqrtsplit", "log2split", "atanhsplit")
 )
@@ -1004,7 +1004,7 @@ def list_schedule_block(
             ):
                 return False
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_f6_h = n_setflags = n_ff = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_shifter = n_bic = n_non_f6_b = n_hset = n_f6_h = n_setflags = n_ff = 0
             n_non_r_mac_c = 0
             n_stb2_8a = n_stb2_8c = 0
             cc_true: dict[int, int] = defaultdict(int)
@@ -1021,6 +1021,8 @@ def list_schedule_block(
                     n_shifter += 1
                 if cand.mnemonic == "bic":
                     n_bic += 1
+                if cand.unit == "B" and cand.mnemonic != "f6":
+                    n_non_f6_b += 1
                 if cand.mnemonic == "hset":
                     n_hset += 1
                 if cand.mnemonic == "f5" or (cand.mnemonic == "f6" and (cand.f6_y is None or cand.f6_y >= 8)):
@@ -1068,7 +1070,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_non_f6_b > 2 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -1326,7 +1328,7 @@ def _inorder_schedule_block(
                 ):
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_f6_h = n_setflags = n_ff = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_shifter = n_bic = n_non_f6_b = n_hset = n_f6_h = n_setflags = n_ff = 0
                 n_stb2_8a = n_stb2_8c = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
@@ -1341,6 +1343,8 @@ def _inorder_schedule_block(
                         n_shifter += 1
                     if cand.mnemonic == "bic":
                         n_bic += 1
+                    if cand.unit == "B" and cand.mnemonic != "f6":
+                        n_non_f6_b += 1
                     if cand.mnemonic == "hset":
                         n_hset += 1
                     if cand.mnemonic == "f5" or (cand.mnemonic == "f6" and (cand.f6_y is None or cand.f6_y >= 8)):
@@ -1385,7 +1389,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_non_f6_b > 2 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -2349,6 +2353,14 @@ def schedule_block_cpsat(
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic == "bic"
     ]
+    # Silicon law (DSP4 2026-12-30, Law 40): Unit B has 2 general execution pipes
+    # plus `f6` shadow-bank slots (`BBB*` executes all 3 slots iff non-`f6` B ops <= 2).
+    non_f6_b_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.unit == "B" and cand.mnemonic != "f6"
+    ]
     # Silicon law (DSP5 2026-12-24, probe_t1d): mode-0xff transfers STREAM inside
     # a bundle — every ff transfer after the first lands at `addr | 1` (a write
     # encoded at 2164 lands at 2165). Stock's 89 2-ff bundles are ONLY field-pair
@@ -2518,6 +2530,9 @@ def schedule_block_cpsat(
         bic_terms = [exec_cand[i][k][t] for i, k in bic_cands if t in exec_cand[i][k]]
         if len(bic_terms) > 1:
             model.Add(sum(bic_terms) <= 1)
+        non_f6_b_terms = [exec_cand[i][k][t] for i, k in non_f6_b_cands if t in exec_cand[i][k]]
+        if len(non_f6_b_terms) > 2:
+            model.Add(sum(non_f6_b_terms) <= 2)
 
         # Silicon law (probe_t1d 2026-12-24): mode-ff stream landings — at most
         # 1 `ldf`/`stf` per cycle (second ff in a bundle lands at addr|1).
