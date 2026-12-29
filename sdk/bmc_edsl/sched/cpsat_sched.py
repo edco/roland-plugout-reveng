@@ -73,7 +73,7 @@ MINMAX_MNEMS: frozenset[str] = frozenset(
 )
 # Bump whenever class table / per-cycle hardware constraints change so stage
 # cache entries from older scheduler models are never reused.
-SCHED_MODEL_VERSION = 11
+SCHED_MODEL_VERSION = 12
 SFU_MNEMS: frozenset[str] = frozenset(
     ("expsplit", "recipseed", "sqrtsplit", "log2split", "atanhsplit")
 )
@@ -151,10 +151,6 @@ def load_certified_classes(isa_path: Path) -> list[CertifiedClass]:
         # (2026-12-28) once Unit-B sub-pipe caps (<=1 shifter, <=1 bic, <=1 minmax)
         # are enforced.
         if a_cnt + m_cnt >= 3:
-            continue
-        # Live-verified DSP0 silicon trap (2026-12-29): `0x6C8` (`BBTTTRR`, legacy
-        # 2026-10-20 entry) silently drops Unit-B slot 2 (`f5` and `shl` in `b04_svf_stereo`).
-        if int(key, 16) == 0x6C8:
             continue
 
         unit_words = a_cnt + b_cnt + 2 * m_cnt + t_cnt + c_cnt
