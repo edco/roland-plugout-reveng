@@ -10378,13 +10378,13 @@
             }
           },
           "uses_slot": true,
-          "result": "rR <- mem[ref] (mode 0xff encoding)",
+          "result": "rR <- bank[floor(h[4+h_sel]*16384) + offset10]; if post_inc: h[4+h_sel] += 1 (ref = (bank<<13)|(post_inc<<12)|(h_sel<<10)|offset10)",
           "evidence": [
             {
               "kind": "measured",
               "tag": "measured",
-              "tool": "mc-1r1/tools/probe_emission_parity.py",
-              "note": "mode 0xff performs the SAME access as 0xfe: live-verified on DSP5 2026-12-24 (stf r2 -> bank2[2143] + ld readback = 8.0 = the fe value; stock seg42 ldf x58 + stf x66 execute on silicon). NOTE: the same probe on bank-0 DT RING cells reads 0 — that is the law-5 ring rotation (the captured slot shifts), NOT a dead mode; alias modes verified live in bank 2 (see the ld/st mode-variant evidence)"
+              "tool": "mc-1r1/tools/dsp_silicon_harness.py",
+              "note": "Law 27 (DSP4 2026-12-28) + Law 33 (DSP5 2026-12-29): mode 0xff 16-bit ref encodes (bank[15:13]<<13)|(post_inc[12]<<12)|((hreg-4)[11:10]<<10)|offset[9:0]. Full 11-bit (h + offset10) verified on DSP5 Bank 5 across 0x0400/0x0464 and 0x03f0+0x10 carry, solo and co-bundled with st/st."
             }
           ],
           "shows": [
@@ -10413,13 +10413,13 @@
             }
           },
           "uses_slot": true,
-          "result": "mem[ref] <- rR (mode 0xff encoding)",
+          "result": "bank[floor(h[4+h_sel]*16384) + offset10] <- r(R-8); if post_inc: h[4+h_sel] += 1 (ref = (bank<<13)|(post_inc<<12)|(h_sel<<10)|offset10)",
           "evidence": [
             {
               "kind": "measured",
               "tag": "measured",
-              "tool": "mc-1r1/tools/probe_emission_parity.py",
-              "note": "mode 0xff performs the SAME access as 0xfe: live-verified on DSP5 2026-12-24 (stf r2 -> bank2[2143] + ld readback = 8.0 = the fe value; stock seg42 ldf x58 + stf x66 execute on silicon). NOTE: the same probe on bank-0 DT RING cells reads 0 — that is the law-5 ring rotation (the captured slot shifts), NOT a dead mode; alias modes verified live in bank 2 (see the ld/st mode-variant evidence)"
+              "tool": "mc-1r1/tools/dsp_silicon_harness.py",
+              "note": "Law 27 (DSP4 2026-12-28) + Law 33 (DSP5 2026-12-29): mode 0xff 16-bit ref encodes (bank[15:13]<<13)|(post_inc[12]<<12)|((hreg-4)[11:10]<<10)|offset[9:0]. Full 11-bit (h + offset10) verified on DSP5 Bank 5 at 0x0400+0x5e and 0x0464+0x5e, solo and co-bundled with st."
             }
           ],
           "shows": [
