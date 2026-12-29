@@ -199,14 +199,14 @@ class ClassDef:
 
 
 # ---------------------------------------------------------------------------
-# closed-form silicon class-ROM synthesizer (measured 2026-12-13, 168/168 live)
+# closed-form silicon class-ROM synthesizer (measured 2026-12-13 & 2026-12-30)
 # ---------------------------------------------------------------------------
 # Header word layout:
 #   bits 15..8 (hi8 = cls >> 3) : lexicographical {M, A, B, C, T} multiset index
 #                                 for k = 1..5, filtered by (#M+#A <= 2) or
 #                                 (#M+#A == 3 and #C >= 1), with an 8-slot
-#                                 alignment jump (0x640..0x678) before {B,C,T}^5
-#                                 at 0x680 (hi8 = 0xD0).
+#                                 unmapped gap (0x660..0x698, hi8 = 0xCC..0xD3)
+#                                 between BBBCC (0x658) and BBBCT (0x6A0).
 #   bits  7..6 (cls & 6)        : when cls >= 0x400 (k=5), appends +0/+1/+2/+3
 #                                 extra T units (6..8-unit bundles); when
 #                                 cls < 0x400 (k=1..4), ignored (aliases +0).
@@ -242,11 +242,9 @@ def _build_rom_tables():
           for c in itertools.combinations_with_replacement(UNIT_ORDER, 5)
           if class_allowed(c)]
     hi8 = 0x80
-    jumped = False
     for pref in c5:
-        if not jumped and pref[0] not in ("M", "A"):
-            hi8 = 0xD0  # 8-slot alignment jump 0x640..0x678 -> 0x680
-            jumped = True
+        if pref == "BBBCT":
+            hi8 = 0xD4  # 8-slot unmapped gap 0x660..0x698 (hi8=0xCC..0xD3) -> 0x6A0
         base_cls = hi8 << 3
         for extra_t in range(4):
             full = pref + "T" * extra_t

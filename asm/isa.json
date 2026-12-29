@@ -13332,6 +13332,10 @@
       "layout": "MBBN",
       "status": "measured"
     },
+    "0x138": {
+      "layout": "MBCN",
+      "status": "measured"
+    },
     "0x140": {
       "layout": "MBTN",
       "status": "measured"
@@ -13504,6 +13508,10 @@
         "10": "measured"
       }
     },
+    "0x228": {
+      "layout": "MMCCNN",
+      "status": "measured"
+    },
     "0x230": {
       "layout": "MMCTNN",
       "status": "inferred",
@@ -13555,12 +13563,24 @@
         "13": "measured"
       }
     },
+    "0x260": {
+      "layout": "MACCN",
+      "status": "measured"
+    },
     "0x268": {
       "layout": "MACTN",
       "status": "measured"
     },
     "0x270": {
       "layout": "MATTNRR",
+      "status": "measured"
+    },
+    "0x278": {
+      "layout": "MBBBN",
+      "status": "measured"
+    },
+    "0x280": {
+      "layout": "MBBCN",
       "status": "measured"
     },
     "0x288": {
@@ -13571,6 +13591,10 @@
         "5": "measured",
         "7": "measured"
       }
+    },
+    "0x290": {
+      "layout": "MBCCN",
+      "status": "measured"
     },
     "0x298": {
       "layout": "MBCTN",
@@ -13584,6 +13608,14 @@
     },
     "0x2A0": {
       "layout": "MBTTN",
+      "status": "measured"
+    },
+    "0x2a8": {
+      "layout": "MCCCN",
+      "status": "measured"
+    },
+    "0x2b0": {
+      "layout": "MCCTN",
       "status": "measured"
     },
     "0x2B8": {
@@ -13629,6 +13661,10 @@
       "layout": "AATT",
       "status": "measured"
     },
+    "0x300": {
+      "layout": "ABBB",
+      "status": "measured"
+    },
     "0x308": {
       "layout": "ABBC",
       "status": "inferred",
@@ -13658,6 +13694,10 @@
       "status": "measured",
       "$doc": "2026-10-20 review: layout from spec 12 (was AABTT). Reassembles 125 of 150 corpus instances (was 0)."
     },
+    "0x330": {
+      "layout": "ACCC",
+      "status": "measured"
+    },
     "0x338": {
       "layout": "ACCTRIII",
       "status": "inferred",
@@ -13678,6 +13718,14 @@
       "layout": "ATTTRR",
       "status": "measured"
     },
+    "0x350": {
+      "layout": "BBBB",
+      "status": "measured"
+    },
+    "0x358": {
+      "layout": "BBBC",
+      "status": "measured"
+    },
     "0x360": {
       "layout": "BBBT",
       "status": "inferred",
@@ -13686,6 +13734,10 @@
         "4": "measured",
         "6": "measured"
       }
+    },
+    "0x368": {
+      "layout": "BBCC",
+      "status": "measured"
     },
     "0x370": {
       "layout": "BBCT",
@@ -13699,6 +13751,10 @@
       "layout": "BBTTR",
       "status": "measured",
       "$doc": "2026-10-20 review: layout from spec 12 (was AATT). Re-assembles 88 of 88 corpus instances (was 0)."
+    },
+    "0x380": {
+      "layout": "BCCC",
+      "status": "measured"
     },
     "0x388": {
       "layout": "BCCT",
@@ -13718,6 +13774,10 @@
       "layout": "BTTTRR",
       "status": "measured",
       "$doc": "2026-10-20 review: layout from spec 12 (was ATTTRR). Reassembles 60 of 105 corpus instances (was 0)."
+    },
+    "0x3a0": {
+      "layout": "CCCC",
+      "status": "measured"
     },
     "0x3a8": {
       "layout": "CCCT",
@@ -13748,6 +13808,10 @@
       "layout": "TTTTRRRR",
       "status": "measured"
     },
+    "0x400": {
+      "layout": "MMMBCNNN",
+      "status": "measured"
+    },
     "0x402": {
       "layout": "MMMBCTNNN",
       "status": "inferred",
@@ -13756,6 +13820,50 @@
         "9": "measured",
         "15": "measured"
       }
+    },
+    "0x404": {
+      "layout": "MMMBCTTNNN",
+      "status": "measured"
+    },
+    "0x406": {
+      "layout": "MMMBCTTTNNN",
+      "status": "measured"
+    },
+    "0x408": {
+      "layout": "MMMCCNNN",
+      "status": "measured"
+    },
+    "0x40a": {
+      "layout": "MMMCCTNNN",
+      "status": "measured"
+    },
+    "0x40c": {
+      "layout": "MMMCCTTNNN",
+      "status": "measured"
+    },
+    "0x40e": {
+      "layout": "MMMCCTTTNNN",
+      "status": "measured"
+    },
+    "0x410": {
+      "layout": "MMMCTNNN",
+      "status": "measured"
+    },
+    "0x412": {
+      "layout": "MMMCTTNNN",
+      "status": "measured"
+    },
+    "0x414": {
+      "layout": "MMMCTTTNNN",
+      "status": "measured"
+    },
+    "0x416": {
+      "layout": "MMMCTTTTNNN",
+      "status": "measured"
+    },
+    "0x418": {
+      "layout": "MMABCNN",
+      "status": "measured"
     },
     "0x41a": {
       "layout": "MMABCTNN",
@@ -13767,6 +13875,30 @@
         "14": "measured"
       }
     },
+    "0x41c": {
+      "layout": "MMABCTTNN",
+      "status": "measured"
+    },
+    "0x41e": {
+      "layout": "MMABCTTTNN",
+      "status": "measured"
+    },
+    "0x420": {
+      "layout": "MMACCNN",
+      "status": "measured"
+    },
+    "0x422": {
+      "layout": "MMACCTNN",
+      "status": "measured"
+    },
+    "0x424": {
+      "layout": "MMACCTTNN",
+      "status": "measured"
+    },
+    "0x426": {
+      "layout": "MMACCTTTNN",
+      "status": "measured"
+    },
     "0x428": {
       "layout": "MMACTNN",
       "status": "inferred",
@@ -13775,6 +13907,26 @@
         "7": "measured",
         "13": "measured"
       }
+    },
+    "0x42a": {
+      "layout": "MMACTTNN",
+      "status": "measured"
+    },
+    "0x42c": {
+      "layout": "MMACTTTNN",
+      "status": "measured"
+    },
+    "0x42e": {
+      "layout": "MMACTTTTNN",
+      "status": "measured"
+    },
+    "0x430": {
+      "layout": "MMBBBNN",
+      "status": "measured"
+    },
+    "0x432": {
+      "layout": "MMBBBTNN",
+      "status": "measured"
     },
     "0x434": {
       "layout": "MMBBBTTNN",
@@ -13795,6 +13947,10 @@
         "13": "measured"
       }
     },
+    "0x438": {
+      "layout": "MMBBCNN",
+      "status": "measured"
+    },
     "0x43a": {
       "layout": "MMBBCTNN",
       "status": "inferred",
@@ -13803,6 +13959,14 @@
         "8": "measured",
         "13": "measured"
       }
+    },
+    "0x43c": {
+      "layout": "MMBBCTTNN",
+      "status": "measured"
+    },
+    "0x43e": {
+      "layout": "MMBBCTTTNN",
+      "status": "measured"
     },
     "0x440": {
       "layout": "MMBBTNN",
@@ -13842,6 +14006,22 @@
         "14": "measured"
       }
     },
+    "0x448": {
+      "layout": "MMBCCNN",
+      "status": "measured"
+    },
+    "0x44a": {
+      "layout": "MMBCCTNN",
+      "status": "measured"
+    },
+    "0x44c": {
+      "layout": "MMBCCTTNN",
+      "status": "measured"
+    },
+    "0x44e": {
+      "layout": "MMBCCTTTNN",
+      "status": "measured"
+    },
     "0x450": {
       "layout": "MMBCTNN",
       "status": "inferred",
@@ -13871,6 +14051,10 @@
         "14": "measured"
       }
     },
+    "0x456": {
+      "layout": "MMBCTTTTNN",
+      "status": "measured"
+    },
     "0x458": {
       "layout": "MMBTTNNRR",
       "status": "measured"
@@ -13894,6 +14078,42 @@
         "9": "measured",
         "16": "measured"
       }
+    },
+    "0x45e": {
+      "layout": "MMBTTTTTNN",
+      "status": "measured"
+    },
+    "0x460": {
+      "layout": "MMCCCNN",
+      "status": "measured"
+    },
+    "0x462": {
+      "layout": "MMCCCTNN",
+      "status": "measured"
+    },
+    "0x464": {
+      "layout": "MMCCCTTNN",
+      "status": "measured"
+    },
+    "0x466": {
+      "layout": "MMCCCTTTNN",
+      "status": "measured"
+    },
+    "0x468": {
+      "layout": "MMCCTNN",
+      "status": "measured"
+    },
+    "0x46a": {
+      "layout": "MMCCTTNN",
+      "status": "measured"
+    },
+    "0x46c": {
+      "layout": "MMCCTTTNN",
+      "status": "measured"
+    },
+    "0x46e": {
+      "layout": "MMCCTTTTNN",
+      "status": "measured"
     },
     "0x470": {
       "layout": "MMCTTNN",
@@ -14116,6 +14336,10 @@
         "16": "measured"
       }
     },
+    "0x480": {
+      "layout": "MAABCN",
+      "status": "measured"
+    },
     "0x482": {
       "layout": "MAABCTN",
       "status": "inferred",
@@ -14124,6 +14348,30 @@
         "7": "measured",
         "12": "measured"
       }
+    },
+    "0x484": {
+      "layout": "MAABCTTN",
+      "status": "measured"
+    },
+    "0x486": {
+      "layout": "MAABCTTTN",
+      "status": "measured"
+    },
+    "0x488": {
+      "layout": "MAACCN",
+      "status": "measured"
+    },
+    "0x48a": {
+      "layout": "MAACCTN",
+      "status": "measured"
+    },
+    "0x48c": {
+      "layout": "MAACCTTN",
+      "status": "measured"
+    },
+    "0x48e": {
+      "layout": "MAACCTTTN",
+      "status": "measured"
     },
     "0x490": {
       "layout": "MAACTN",
@@ -14143,6 +14391,22 @@
         "13": "measured"
       }
     },
+    "0x494": {
+      "layout": "MAACTTTN",
+      "status": "measured"
+    },
+    "0x496": {
+      "layout": "MAACTTTTN",
+      "status": "measured"
+    },
+    "0x498": {
+      "layout": "MABBBN",
+      "status": "measured"
+    },
+    "0x49a": {
+      "layout": "MABBBTN",
+      "status": "measured"
+    },
     "0x49c": {
       "layout": "MABBBTTN",
       "status": "inferred",
@@ -14151,6 +14415,14 @@
         "8": "measured",
         "16": "measured"
       }
+    },
+    "0x49e": {
+      "layout": "MABBBTTTN",
+      "status": "measured"
+    },
+    "0x4a0": {
+      "layout": "MABBCN",
+      "status": "measured"
     },
     "0x4a2": {
       "layout": "MABBCTN",
@@ -14162,6 +14434,10 @@
         "11": "measured",
         "14": "measured"
       }
+    },
+    "0x4a4": {
+      "layout": "MABBCTTN",
+      "status": "measured"
     },
     "0x4a6": {
       "layout": "MABBCTTTN",
@@ -14191,6 +14467,14 @@
         "8": "measured",
         "14": "measured"
       }
+    },
+    "0x4ae": {
+      "layout": "MABBTTTTN",
+      "status": "measured"
+    },
+    "0x4b0": {
+      "layout": "MABCCN",
+      "status": "measured"
     },
     "0x4b2": {
       "layout": "MABCCTN",
@@ -14225,6 +14509,14 @@
       "status": "measured",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABCTT, replacing heuristic MAACTTNRRCCC): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at measured pending per-length N/R/I slot-array certification."
     },
+    "0x4bc": {
+      "layout": "MABCTTTN",
+      "status": "measured"
+    },
+    "0x4be": {
+      "layout": "MABCTTTTN",
+      "status": "measured"
+    },
     "0x4C0": {
       "layout": "MABTTNRR",
       "status": "measured",
@@ -14257,6 +14549,38 @@
         "14": "measured"
       }
     },
+    "0x4c8": {
+      "layout": "MACCCN",
+      "status": "measured"
+    },
+    "0x4ca": {
+      "layout": "MACCCTN",
+      "status": "measured"
+    },
+    "0x4cc": {
+      "layout": "MACCCTTN",
+      "status": "measured"
+    },
+    "0x4ce": {
+      "layout": "MACCCTTTN",
+      "status": "measured"
+    },
+    "0x4d0": {
+      "layout": "MACCTN",
+      "status": "measured"
+    },
+    "0x4d2": {
+      "layout": "MACCTTN",
+      "status": "measured"
+    },
+    "0x4d4": {
+      "layout": "MACCTTTN",
+      "status": "measured"
+    },
+    "0x4d6": {
+      "layout": "MACCTTTTN",
+      "status": "measured"
+    },
     "0x4d8": {
       "layout": "MACTTN",
       "status": "inferred",
@@ -14285,6 +14609,10 @@
         "14": "measured"
       }
     },
+    "0x4de": {
+      "layout": "MACTTTTTN",
+      "status": "measured"
+    },
     "0x4E0": {
       "layout": "MATTTNRRR",
       "status": "measured"
@@ -14302,6 +14630,46 @@
         "13": "measured"
       }
     },
+    "0x4e6": {
+      "layout": "MATTTTTTN",
+      "status": "measured"
+    },
+    "0x4e8": {
+      "layout": "MBBBBN",
+      "status": "measured"
+    },
+    "0x4ea": {
+      "layout": "MBBBBTN",
+      "status": "measured"
+    },
+    "0x4ec": {
+      "layout": "MBBBBTTN",
+      "status": "measured"
+    },
+    "0x4ee": {
+      "layout": "MBBBBTTTN",
+      "status": "measured"
+    },
+    "0x4f0": {
+      "layout": "MBBBCN",
+      "status": "measured"
+    },
+    "0x4f2": {
+      "layout": "MBBBCTN",
+      "status": "measured"
+    },
+    "0x4f4": {
+      "layout": "MBBBCTTN",
+      "status": "measured"
+    },
+    "0x4f6": {
+      "layout": "MBBBCTTTN",
+      "status": "measured"
+    },
+    "0x4f8": {
+      "layout": "MBBBTN",
+      "status": "measured"
+    },
     "0x4fa": {
       "layout": "MBBBTTN",
       "status": "inferred",
@@ -14310,6 +14678,10 @@
         "7": "measured",
         "9": "measured"
       }
+    },
+    "0x4fc": {
+      "layout": "MBBBTTTN",
+      "status": "measured"
     },
     "0x4fe": {
       "layout": "MBBBTTTTN",
@@ -14320,6 +14692,30 @@
         "14": "measured"
       }
     },
+    "0x500": {
+      "layout": "MBBCCN",
+      "status": "measured"
+    },
+    "0x502": {
+      "layout": "MBBCCTN",
+      "status": "measured"
+    },
+    "0x504": {
+      "layout": "MBBCCTTN",
+      "status": "measured"
+    },
+    "0x506": {
+      "layout": "MBBCCTTTN",
+      "status": "measured"
+    },
+    "0x508": {
+      "layout": "MBBCTN",
+      "status": "measured"
+    },
+    "0x50a": {
+      "layout": "MBBCTTN",
+      "status": "measured"
+    },
     "0x50c": {
       "layout": "MBBCTTTN",
       "status": "inferred",
@@ -14328,6 +14724,10 @@
         "8": "measured",
         "11": "measured"
       }
+    },
+    "0x50e": {
+      "layout": "MBBCTTTTN",
+      "status": "measured"
     },
     "0x510": {
       "layout": "MBBTTN",
@@ -14353,6 +14753,30 @@
       },
       "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4."
     },
+    "0x516": {
+      "layout": "MBBTTTTTN",
+      "status": "measured"
+    },
+    "0x518": {
+      "layout": "MBCCCN",
+      "status": "measured"
+    },
+    "0x51a": {
+      "layout": "MBCCCTN",
+      "status": "measured"
+    },
+    "0x51c": {
+      "layout": "MBCCCTTN",
+      "status": "measured"
+    },
+    "0x51e": {
+      "layout": "MBCCCTTTN",
+      "status": "measured"
+    },
+    "0x520": {
+      "layout": "MBCCTN",
+      "status": "measured"
+    },
     "0x522": {
       "layout": "MBCCTTN",
       "status": "inferred",
@@ -14361,6 +14785,14 @@
         "7": "measured",
         "10": "measured"
       }
+    },
+    "0x524": {
+      "layout": "MBCCTTTN",
+      "status": "measured"
+    },
+    "0x526": {
+      "layout": "MBCCTTTTN",
+      "status": "measured"
     },
     "0x528": {
       "layout": "MBCTTN",
@@ -14371,6 +14803,10 @@
         "11": "measured"
       }
     },
+    "0x52a": {
+      "layout": "MBCTTTN",
+      "status": "measured"
+    },
     "0x52c": {
       "layout": "MBCTTTTN",
       "status": "inferred",
@@ -14379,6 +14815,10 @@
         "8": "measured",
         "15": "measured"
       }
+    },
+    "0x52e": {
+      "layout": "MBCTTTTTN",
+      "status": "measured"
     },
     "0x530": {
       "layout": "MBTTTNRRRC",
@@ -14405,6 +14845,50 @@
         "13": "measured"
       }
     },
+    "0x536": {
+      "layout": "MBTTTTTTN",
+      "status": "measured"
+    },
+    "0x538": {
+      "layout": "MCCCCN",
+      "status": "measured"
+    },
+    "0x53a": {
+      "layout": "MCCCCTN",
+      "status": "measured"
+    },
+    "0x53c": {
+      "layout": "MCCCCTTN",
+      "status": "measured"
+    },
+    "0x53e": {
+      "layout": "MCCCCTTTN",
+      "status": "measured"
+    },
+    "0x540": {
+      "layout": "MCCCTN",
+      "status": "measured"
+    },
+    "0x542": {
+      "layout": "MCCCTTN",
+      "status": "measured"
+    },
+    "0x544": {
+      "layout": "MCCCTTTN",
+      "status": "measured"
+    },
+    "0x546": {
+      "layout": "MCCCTTTTN",
+      "status": "measured"
+    },
+    "0x548": {
+      "layout": "MCCTTN",
+      "status": "measured"
+    },
+    "0x54a": {
+      "layout": "MCCTTTN",
+      "status": "measured"
+    },
     "0x54c": {
       "layout": "MCCTTTTN",
       "status": "inferred",
@@ -14413,6 +14897,10 @@
         "8": "measured",
         "11": "measured"
       }
+    },
+    "0x54e": {
+      "layout": "MCCTTTTTN",
+      "status": "measured"
     },
     "0x550": {
       "layout": "MCTTTNRRR",
@@ -14445,6 +14933,10 @@
         "11": "measured"
       }
     },
+    "0x556": {
+      "layout": "MCTTTTTTN",
+      "status": "measured"
+    },
     "0x558": {
       "layout": "MTTTTNRRRR",
       "status": "measured",
@@ -14465,6 +14957,10 @@
         "8": "measured",
         "15": "measured"
       }
+    },
+    "0x55e": {
+      "layout": "MTTTTTTTN",
+      "status": "measured"
     },
     "0x560": {
       "layout": "AAABC",
@@ -14521,6 +15017,10 @@
         "8": "measured"
       }
     },
+    "0x56e": {
+      "layout": "AAACCTTT",
+      "status": "measured"
+    },
     "0x570": {
       "layout": "AAACT",
       "status": "measured"
@@ -14531,6 +15031,14 @@
     },
     "0x574": {
       "layout": "AAACTTTRRR",
+      "status": "measured"
+    },
+    "0x576": {
+      "layout": "AAACTTTT",
+      "status": "measured"
+    },
+    "0x578": {
+      "layout": "AABBB",
       "status": "measured"
     },
     "0x57a": {
@@ -14658,6 +15166,10 @@
         "13": "measured"
       }
     },
+    "0x596": {
+      "layout": "AABCCTTT",
+      "status": "measured"
+    },
     "0x598": {
       "layout": "AABCTR",
       "status": "measured",
@@ -14703,6 +15215,10 @@
       "status": "measured",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABTTTTT, replacing heuristic AAATTTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at measured pending per-length N/R/I slot-array certification."
     },
+    "0x5a8": {
+      "layout": "AACCC",
+      "status": "measured"
+    },
     "0x5aa": {
       "layout": "AACCCT",
       "status": "inferred",
@@ -14711,6 +15227,14 @@
         "6": "measured",
         "9": "measured"
       }
+    },
+    "0x5ac": {
+      "layout": "AACCCTT",
+      "status": "measured"
+    },
+    "0x5ae": {
+      "layout": "AACCCTTT",
+      "status": "measured"
     },
     "0x5B0": {
       "layout": "AACCT",
@@ -14804,6 +15328,34 @@
         "17": "measured"
       }
     },
+    "0x5c8": {
+      "layout": "ABBBB",
+      "status": "measured"
+    },
+    "0x5ca": {
+      "layout": "ABBBBT",
+      "status": "measured"
+    },
+    "0x5cc": {
+      "layout": "ABBBBTT",
+      "status": "measured"
+    },
+    "0x5ce": {
+      "layout": "ABBBBTTT",
+      "status": "measured"
+    },
+    "0x5d0": {
+      "layout": "ABBBC",
+      "status": "measured"
+    },
+    "0x5d2": {
+      "layout": "ABBBCT",
+      "status": "measured"
+    },
+    "0x5d4": {
+      "layout": "ABBBCTT",
+      "status": "measured"
+    },
     "0x5d6": {
       "layout": "ABBBCTTT",
       "status": "inferred",
@@ -14831,6 +15383,14 @@
         "8": "measured"
       }
     },
+    "0x5dc": {
+      "layout": "ABBBTTT",
+      "status": "measured"
+    },
+    "0x5de": {
+      "layout": "ABBBTTTT",
+      "status": "measured"
+    },
     "0x5e0": {
       "layout": "ABBCC",
       "status": "inferred",
@@ -14840,6 +15400,10 @@
         "8": "measured"
       }
     },
+    "0x5e2": {
+      "layout": "ABBCCT",
+      "status": "measured"
+    },
     "0x5e4": {
       "layout": "ABBCCTT",
       "status": "inferred",
@@ -14848,6 +15412,10 @@
         "7": "measured",
         "10": "measured"
       }
+    },
+    "0x5e6": {
+      "layout": "ABBCCTTT",
+      "status": "measured"
     },
     "0x5e8": {
       "layout": "ABBCT",
@@ -14906,6 +15474,10 @@
         "11": "measured"
       }
     },
+    "0x5f6": {
+      "layout": "ABBTTTTT",
+      "status": "measured"
+    },
     "0x5f8": {
       "layout": "ABCCC",
       "status": "inferred",
@@ -14915,10 +15487,26 @@
         "7": "measured"
       }
     },
+    "0x5fa": {
+      "layout": "ABCCCT",
+      "status": "measured"
+    },
+    "0x5fc": {
+      "layout": "ABCCCTT",
+      "status": "measured"
+    },
+    "0x5fe": {
+      "layout": "ABCCCTTT",
+      "status": "measured"
+    },
     "0x600": {
       "layout": "ABCCT",
       "status": "measured",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABCCT, replacing heuristic AACCT): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at measured pending per-length N/R/I slot-array certification."
+    },
+    "0x602": {
+      "layout": "ABCCTT",
+      "status": "measured"
     },
     "0x604": {
       "layout": "ABCCTTT",
@@ -14928,6 +15516,10 @@
         "7": "measured",
         "11": "measured"
       }
+    },
+    "0x606": {
+      "layout": "ABCCTTTT",
+      "status": "measured"
     },
     "0x608": {
       "layout": "ABCTTRR",
@@ -14949,6 +15541,10 @@
       "status": "measured",
       "$doc": "2026-10-20 review: layout from spec 12 (was AACTTTTRRRRC). Re-assembles 2 of 2 corpus instances (was 0)."
     },
+    "0x60e": {
+      "layout": "ABCTTTTT",
+      "status": "measured"
+    },
     "0x610": {
       "layout": "ABTTTRRR",
       "status": "measured",
@@ -14968,6 +15564,18 @@
         "14": "measured"
       }
     },
+    "0x616": {
+      "layout": "ABTTTTTT",
+      "status": "measured"
+    },
+    "0x618": {
+      "layout": "ACCCC",
+      "status": "measured"
+    },
+    "0x61a": {
+      "layout": "ACCCCT",
+      "status": "measured"
+    },
     "0x61c": {
       "layout": "ACCCCTT",
       "status": "inferred",
@@ -14976,6 +15584,10 @@
         "7": "measured",
         "11": "measured"
       }
+    },
+    "0x61e": {
+      "layout": "ACCCCTTT",
+      "status": "measured"
     },
     "0x620": {
       "layout": "ACCCT",
@@ -14994,6 +15606,14 @@
         "6": "measured",
         "8": "measured"
       }
+    },
+    "0x624": {
+      "layout": "ACCCTTT",
+      "status": "measured"
+    },
+    "0x626": {
+      "layout": "ACCCTTTT",
+      "status": "measured"
     },
     "0x628": {
       "layout": "ACCTT",
@@ -15024,6 +15644,10 @@
         "7": "measured",
         "12": "measured"
       }
+    },
+    "0x62e": {
+      "layout": "ACCTTTTT",
+      "status": "measured"
     },
     "0x630": {
       "layout": "ACTTTRR",
@@ -15074,6 +15698,82 @@
       "layout": "ATTTTTRRRRR",
       "status": "measured"
     },
+    "0x63c": {
+      "layout": "ATTTTTT",
+      "status": "measured"
+    },
+    "0x63e": {
+      "layout": "ATTTTTTT",
+      "status": "measured"
+    },
+    "0x640": {
+      "layout": "BBBBB",
+      "status": "measured"
+    },
+    "0x642": {
+      "layout": "BBBBBT",
+      "status": "measured"
+    },
+    "0x644": {
+      "layout": "BBBBBTT",
+      "status": "measured"
+    },
+    "0x646": {
+      "layout": "BBBBBTTT",
+      "status": "measured"
+    },
+    "0x648": {
+      "layout": "BBBBC",
+      "status": "measured"
+    },
+    "0x64a": {
+      "layout": "BBBBCT",
+      "status": "measured"
+    },
+    "0x64c": {
+      "layout": "BBBBCTT",
+      "status": "measured"
+    },
+    "0x64e": {
+      "layout": "BBBBCTTT",
+      "status": "measured"
+    },
+    "0x650": {
+      "layout": "BBBBT",
+      "status": "measured"
+    },
+    "0x652": {
+      "layout": "BBBBTT",
+      "status": "measured"
+    },
+    "0x654": {
+      "layout": "BBBBTTT",
+      "status": "measured"
+    },
+    "0x656": {
+      "layout": "BBBBTTTT",
+      "status": "measured"
+    },
+    "0x658": {
+      "layout": "BBBCC",
+      "status": "measured"
+    },
+    "0x65a": {
+      "layout": "BBBCCT",
+      "status": "measured"
+    },
+    "0x65c": {
+      "layout": "BBBCCTT",
+      "status": "measured"
+    },
+    "0x65e": {
+      "layout": "BBBCCTTT",
+      "status": "measured"
+    },
+    "0x6a0": {
+      "layout": "BBBCT",
+      "status": "measured"
+    },
     "0x6a2": {
       "layout": "BBBCTT",
       "status": "inferred",
@@ -15092,6 +15792,14 @@
         "9": "measured"
       }
     },
+    "0x6a6": {
+      "layout": "BBBCTTTT",
+      "status": "measured"
+    },
+    "0x6a8": {
+      "layout": "BBBTT",
+      "status": "measured"
+    },
     "0x6aa": {
       "layout": "BBBTTT",
       "status": "inferred",
@@ -15101,6 +15809,46 @@
         "7": "measured"
       }
     },
+    "0x6ac": {
+      "layout": "BBBTTTT",
+      "status": "measured"
+    },
+    "0x6ae": {
+      "layout": "BBBTTTTT",
+      "status": "measured"
+    },
+    "0x6b0": {
+      "layout": "BBCCC",
+      "status": "measured"
+    },
+    "0x6b2": {
+      "layout": "BBCCCT",
+      "status": "measured"
+    },
+    "0x6b4": {
+      "layout": "BBCCCTT",
+      "status": "measured"
+    },
+    "0x6b6": {
+      "layout": "BBCCCTTT",
+      "status": "measured"
+    },
+    "0x6b8": {
+      "layout": "BBCCT",
+      "status": "measured"
+    },
+    "0x6ba": {
+      "layout": "BBCCTT",
+      "status": "measured"
+    },
+    "0x6bc": {
+      "layout": "BBCCTTT",
+      "status": "measured"
+    },
+    "0x6be": {
+      "layout": "BBCCTTTT",
+      "status": "measured"
+    },
     "0x6c0": {
       "layout": "BBCTT",
       "status": "inferred",
@@ -15109,6 +15857,18 @@
         "5": "measured",
         "6": "measured"
       }
+    },
+    "0x6c2": {
+      "layout": "BBCTTT",
+      "status": "measured"
+    },
+    "0x6c4": {
+      "layout": "BBCTTTT",
+      "status": "measured"
+    },
+    "0x6c6": {
+      "layout": "BBCTTTTT",
+      "status": "measured"
     },
     "0x6C8": {
       "layout": "BBTTTRR",
@@ -15133,10 +15893,34 @@
         "12": "measured"
       }
     },
+    "0x6ce": {
+      "layout": "BBTTTTTT",
+      "status": "measured"
+    },
+    "0x6d0": {
+      "layout": "BCCCC",
+      "status": "measured"
+    },
+    "0x6d2": {
+      "layout": "BCCCCT",
+      "status": "measured"
+    },
     "0x6d4": {
       "layout": "BCCCCTT",
       "status": "measured",
       "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4. | Promoted to measured (2026-12-14)."
+    },
+    "0x6d6": {
+      "layout": "BCCCCTTT",
+      "status": "measured"
+    },
+    "0x6d8": {
+      "layout": "BCCCT",
+      "status": "measured"
+    },
+    "0x6da": {
+      "layout": "BCCCTT",
+      "status": "measured"
     },
     "0x6dc": {
       "layout": "BCCCTTT",
@@ -15146,6 +15930,10 @@
         "7": "measured",
         "10": "measured"
       }
+    },
+    "0x6de": {
+      "layout": "BCCCTTTT",
+      "status": "measured"
     },
     "0x6e0": {
       "layout": "BCCTT",
@@ -15176,6 +15964,10 @@
         "11": "measured"
       }
     },
+    "0x6e6": {
+      "layout": "BCCTTTTT",
+      "status": "measured"
+    },
     "0x6E8": {
       "layout": "BCTTT",
       "status": "measured",
@@ -15189,6 +15981,14 @@
         "6": "measured",
         "9": "measured"
       }
+    },
+    "0x6ec": {
+      "layout": "BCTTTTT",
+      "status": "measured"
+    },
+    "0x6ee": {
+      "layout": "BCTTTTTT",
+      "status": "measured"
     },
     "0x6f0": {
       "layout": "BTTTT",
@@ -15211,6 +16011,34 @@
         "11": "measured"
       }
     },
+    "0x6f4": {
+      "layout": "BTTTTTT",
+      "status": "measured"
+    },
+    "0x6f6": {
+      "layout": "BTTTTTTT",
+      "status": "measured"
+    },
+    "0x6f8": {
+      "layout": "CCCCC",
+      "status": "measured"
+    },
+    "0x6fa": {
+      "layout": "CCCCCT",
+      "status": "measured"
+    },
+    "0x6fc": {
+      "layout": "CCCCCTT",
+      "status": "measured"
+    },
+    "0x6fe": {
+      "layout": "CCCCCTTT",
+      "status": "measured"
+    },
+    "0x700": {
+      "layout": "CCCCT",
+      "status": "measured"
+    },
     "0x702": {
       "layout": "CCCCTT",
       "status": "inferred",
@@ -15219,6 +16047,14 @@
         "6": "measured",
         "12": "measured"
       }
+    },
+    "0x704": {
+      "layout": "CCCCTTT",
+      "status": "measured"
+    },
+    "0x706": {
+      "layout": "CCCCTTTT",
+      "status": "measured"
     },
     "0x708": {
       "layout": "CCCTT",
@@ -15230,6 +16066,18 @@
         "9": "measured"
       }
     },
+    "0x70a": {
+      "layout": "CCCTTT",
+      "status": "measured"
+    },
+    "0x70c": {
+      "layout": "CCCTTTT",
+      "status": "measured"
+    },
+    "0x70e": {
+      "layout": "CCCTTTTT",
+      "status": "measured"
+    },
     "0x710": {
       "layout": "CCTTT",
       "status": "inferred",
@@ -15238,6 +16086,18 @@
         "5": "measured",
         "8": "measured"
       }
+    },
+    "0x712": {
+      "layout": "CCTTTT",
+      "status": "measured"
+    },
+    "0x714": {
+      "layout": "CCTTTTT",
+      "status": "measured"
+    },
+    "0x716": {
+      "layout": "CCTTTTTT",
+      "status": "measured"
     },
     "0x718": {
       "layout": "CTTTT",
@@ -15269,12 +16129,24 @@
         "9": "measured"
       }
     },
+    "0x71e": {
+      "layout": "CTTTTTTT",
+      "status": "measured"
+    },
     "0x720": {
       "layout": "TTTTTRRRRR",
       "status": "measured"
     },
     "0x722": {
       "layout": "TTTTTTRRRRRR",
+      "status": "measured"
+    },
+    "0x724": {
+      "layout": "TTTTTTT",
+      "status": "measured"
+    },
+    "0x726": {
+      "layout": "TTTTTTTT",
       "status": "measured"
     }
   },

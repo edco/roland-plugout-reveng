@@ -41,7 +41,9 @@ class SynthesizerLaw(unittest.TestCase):
             ("AATTT", 0x5C0),
             ("ABCCT", 0x600),
             ("ATTTT", 0x638),
-            ("BBBBB", 0x680),
+            ("BBBBB", 0x640),
+            ("BBBCC", 0x658),
+            ("BBBCT", 0x6A0),
             ("BCTTT", 0x6E8),
             ("TTTTT", 0x720),
             ("TTTTTTTT", 0x726),
@@ -70,7 +72,7 @@ class SynthesizerLaw(unittest.TestCase):
     def test_unmapped_gaps_and_0x014_removed(self):
         self.assertNotIn(0x014, TABLE.classes)
         self.assertIsNone(isa.synthesize_layout(0x014))
-        for gap_cls in (0x008, 0x038, 0x640, 0x678, 0x728, 0x9999):
+        for gap_cls in (0x008, 0x038, 0x660, 0x698, 0x728, 0x9999):
             self.assertIsNone(isa.synthesize_layout(gap_cls), hex(gap_cls))
 
 
@@ -78,8 +80,8 @@ class AssemblerSynthesis(unittest.TestCase):
 
     def test_assembles_unseen_hardware_bundles_without_isa_entry(self):
         a = asm.Assembler(TABLE)
-        # 0x4e6 = MATTTTTT (unseen in vendor firmware, silicon-verified live)
-        self.assertNotIn(0x4E6, TABLE.classes)
+        # 0x4e6 = MATTTTTT (promoted to isa.json after full 481/481 canonical ROM sweep)
+        self.assertIn(0x4E6, TABLE.classes)
         r = a.assemble(
             "mac_p1w2 r3, r0, #0.5@2:16, r2 | addxy r4, r0, r1 | "
             "ld r5, [0010] | ld r6, [0011] | ld r7, [0012] | "
@@ -89,8 +91,8 @@ class AssemblerSynthesis(unittest.TestCase):
         self.assertEqual(r.words[0] >> 5, 0x4E6)
         self.assertEqual(r.words[0] & 0x1F, len(r.words))
 
-        # 0x726 = TTTTTTTT (8 transfers, unseen in vendor firmware, silicon-verified)
-        self.assertNotIn(0x726, TABLE.classes)
+        # 0x726 = TTTTTTTT (8 transfers, promoted to isa.json)
+        self.assertIn(0x726, TABLE.classes)
         r2 = a.assemble(" | ".join("ld r%d, [%04x]" % (i, 0x0010 + i) for i in range(8)))
         self.assertTrue(r2.ok, r2.errors)
         self.assertEqual(r2.words[0] >> 5, 0x726)
@@ -108,17 +110,16 @@ class AssemblerSynthesis(unittest.TestCase):
 
     def test_disasm_synthesize_fallback_decodes_unseen_classes(self):
         import disasm
-        a = asm.Assembler(TABLE, synthesize_only=True)
-        r = a.assemble("ld r0, [0010] | ld r1, [0011] | ld r2, [0012] | ld r3, [0013] | "
-                       "ld r4, [0014] | ld r5, [0015] | ld r6, [0016] | ld r7, [0017]")
-        self.assertTrue(r.ok, r.errors)
-        # Default (synthesize=False) keeps 0x726 raw since it is absent from isa.json
-        _, rep0 = disasm.program(r.words, TABLE)
+        # Non-canonical alias class 0x04A (0x048 + 2 -> A) is absent from isa.json
+        self.assertNotIn(0x04A, TABLE.classes)
+        alias_words = [(0x04A << 5) | 2, 0x3C01]  # addxy r3, r0, r1
+        # Default (synthesize=False) keeps 0x04A raw since it is absent from isa.json
+        _, rep0 = disasm.program(alias_words, TABLE)
         self.assertEqual(rep0["raw"], 1)
-        # synthesize=True decodes 0x726 cleanly via the closed-form ROM
-        txt, rep1 = disasm.program(r.words, TABLE, synthesize=True)
+        # synthesize=True decodes 0x04A cleanly via the closed-form ROM
+        txt, rep1 = disasm.program(alias_words, TABLE, synthesize=True)
         self.assertEqual(rep1["decoded"], 1)
-        self.assertIn("ld r7, [0017]@7", txt)
+        self.assertIn("addxy r3, r0, r1", txt)
 
 
 if __name__ == "__main__":
