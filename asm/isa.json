@@ -603,8 +603,8 @@
           "uses_slot": false
         },
         {
-          "mnemonic": "nop",
-          "status": "exact",
+          "mnemonic": "anop",
+          "status": "measured",
           "when": {
             "op": 0,
             "X": 0,
@@ -621,7 +621,7 @@
             "mode": 0,
             "Y": 0
           },
-          "result": "no effect (the one-word 0001 is class 0x000 instead)",
+          "result": "no effect in Unit-A slot (standalone 1-word 0001 is bundle-level `nop`, class 0x000)",
           "evidence": [
             {
               "kind": "documented",
@@ -630,9 +630,17 @@
             {
               "kind": "exact-fit",
               "tool": "dspfit.py --all"
+            },
+            {
+              "kind": "silicon-probe",
+              "date": "2026-12-29",
+              "dsp": 4,
+              "note": "0902 0000/1000/3000/7000/3001/3002/3010/3011 left r0..r7 unchanged with non-zero r0..r7 and h4..h7"
             }
           ],
-          "shows": []
+          "shows": [
+            "D"
+          ]
         },
         {
           "mnemonic": "mov",

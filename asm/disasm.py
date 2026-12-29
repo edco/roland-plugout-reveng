@@ -666,9 +666,12 @@ def program(words, table, title="dsp", synthesize=False):
             break
         if len(ins) == 1:
             # a header-only word (class 0x000, length 1) is the one-word no-op
-            # (spec 4.1, 14): `raw` with no body, pinned to its class
-            body.append(".class 0x0000")
-            body.append("raw                                            ; (exact)  %04x" % ins[0])
+            # (spec 4.1, 14): first-class bundle-level `nop`
+            if ins[0] == 0x0001:
+                body.append("nop                                            ; (exact)  %04x" % ins[0])
+            else:
+                body.append(".class %#06x" % (ins[0] >> 5))
+                body.append("raw                                            ; (exact)  %04x" % ins[0])
             report["instructions"] += 1
             report["decoded"] += 1
             report["statuses"]["exact"] = report["statuses"].get("exact", 0) + 1

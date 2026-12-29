@@ -141,8 +141,25 @@ class RoundTripCases(unittest.TestCase):
         words = [0x0001, 0x001F, 0x0902, 0x8042]
         text, report = round_trips(self, words)
         self.assertIn(".words 001f", text)
+        self.assertIn("nop", text)
+        self.assertNotIn(".class 0x0000", text)
         self.assertIn("sum8", text)
         self.assertEqual(report["decoded"], 2)
+
+    def test_nop_header_only_and_anop_unit_a(self):
+        # 0x0001 is the first-class 1-word bundle-level `nop`.
+        text, report = round_trips(self, [0x0001])
+        self.assertIn("nop", text)
+        self.assertEqual(report["raw"], 0)
+        # `anop` is the Unit-A slot no-op (0x0902 0x0000).
+        text2, report2 = round_trips(self, [0x0902, 0x0000])
+        self.assertIn("anop", text2)
+        self.assertEqual(report2["raw"], 0)
+        # Bundle-level `nop` cannot be co-bundled with `|`.
+        from asm import Assembler, AsmError
+        a = Assembler()
+        with self.assertRaises(AsmError):
+            a.line(1, "nop | mov r0, r1")
 
     def test_tapreq_h4_h6_h7_and_tapreq1_roundtrip(self):
         # 0xa8/0xaa/0xab (3-word) and 0x9c..0x9f (1-word) delay-tap requests (R < 8)

@@ -92,7 +92,7 @@ outputs = [{ to = "field", name = "D" }]
 
 [[rules]]
 family = "alu_a"
-mnemonic = "nop"
+mnemonic = "anop"
 policy = "lift_only"
 [rules.action]
 kind = "nop"

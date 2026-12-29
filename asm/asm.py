@@ -436,6 +436,16 @@ class Assembler:
         tokens = split_units(body)
         if tokens and tokens[0].split()[0] == "raw":
             return self._raw(lineno, body, pinned_class)
+        if any(t.split()[0] == "nop" for t in tokens):
+            if len(tokens) != 1 or tokens[0].strip() != "nop":
+                raise AsmError(
+                    lineno,
+                    "nop is the 1-word header-only bundle (0x0001) and cannot take operands or co-bundle; use anop for a Unit-A filler",
+                    body,
+                )
+            if pinned_class not in (None, 0x0000):
+                raise AsmError(lineno, "nop requires class 0x0000, got %#06x" % pinned_class, body)
+            return [0x0001]
         units = [self._unit(lineno, t) for t in tokens]
         return self._instruction(lineno, units, pinned_class, free=free,
                                  fixed_slots=fixed_slots)
