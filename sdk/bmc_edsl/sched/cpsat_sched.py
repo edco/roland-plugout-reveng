@@ -73,7 +73,7 @@ MINMAX_MNEMS: frozenset[str] = frozenset(
 )
 # Bump whenever class table / per-cycle hardware constraints change so stage
 # cache entries from older scheduler models are never reused.
-SCHED_MODEL_VERSION = 8
+SCHED_MODEL_VERSION = 9
 SFU_MNEMS: frozenset[str] = frozenset(
     ("expsplit", "recipseed", "sqrtsplit", "log2split", "atanhsplit")
 )

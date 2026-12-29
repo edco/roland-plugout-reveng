@@ -117,10 +117,10 @@ class Grammar(unittest.TestCase):
         inferred - the refuted lengths keep the class floor"""
         c = TABLE.classes[CLS_3B0]
         self.assertEqual(c.status, "inferred")
-        self.assertEqual(c.status_by_length, {6: "measured"})
+        self.assertEqual(c.status_by_length, {6: "measured", 7: "measured"})
         self.assertEqual(listing_status(TABLE, LINE_LEN6), "measured")
         self.assertEqual(listing_status(TABLE, LINE_LEN5), "inferred")
-        self.assertEqual(listing_status(TABLE, LINE_LEN7), "inferred")
+        self.assertEqual(listing_status(TABLE, LINE_LEN7), "measured")
 
     def test_serialization_round_trip(self):
         """mixed-status entries survive json.dump -> json.load -> Table.load,

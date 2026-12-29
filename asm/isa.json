@@ -586,7 +586,7 @@
           "evidence": [
             {
               "kind": "model-consistency",
-              "tag": "instruction_set_reference.md 6.1 op-0 sub-codes [exact]: X = 0, 3 → \"no effect\". dspcore.h a_op has no X == 3 branch (writes nothing). Documented + model-consistency. Inserted before the broad op-0 variant (add3r): the inert sub-code is named first."
+              "tag": "instruction_set_reference.md 6.1 op-0 sub-codes [exact]: X = 0, 3 \u2192 \"no effect\". dspcore.h a_op has no X == 3 branch (writes nothing). Documented + model-consistency. Inserted before the broad op-0 variant (add3r): the inert sub-code is named first."
             }
           ],
           "shows": [
@@ -2128,7 +2128,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             }
           ],
           "quarantine": {
@@ -2185,7 +2185,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X — X is inert bits. Model-consistency; `inferred`."
+              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X \u2014 X is inert bits. Model-consistency; `inferred`."
             },
             {
               "kind": "silicon",
@@ -2249,11 +2249,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X — X is inert bits. Model-consistency; `inferred`."
+              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X \u2014 X is inert bits. Model-consistency; `inferred`."
             },
             {
               "kind": "silicon",
@@ -2314,7 +2314,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "silicon",
@@ -2370,7 +2370,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X — X is inert bits. Model-consistency; `inferred`."
+              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X \u2014 X is inert bits. Model-consistency; `inferred`."
             },
             {
               "kind": "silicon",
@@ -2428,11 +2428,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X — X is inert bits. Model-consistency; `inferred`."
+              "tag": "dspcore.h b_op(): absy: v = fabs(Y) never reads X \u2014 X is inert bits. Model-consistency; `inferred`."
             },
             {
               "kind": "silicon",
@@ -2487,7 +2487,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): divseed: N = (y & 8) ? R : regs[2*mode] — the declared variant is the Y < 8 case; Y bit 3 takes N from rY (core comment 2026-10-29 raw_e10_*). Model-consistency; `inferred`."
+              "tag": "dspcore.h b_op(): divseed: N = (y & 8) ? R : regs[2*mode] \u2014 the declared variant is the Y < 8 case; Y bit 3 takes N from rY (core comment 2026-10-29 raw_e10_*). Model-consistency; `inferred`."
             },
             {
               "kind": "silicon",
@@ -2544,7 +2544,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "silicon",
@@ -2604,7 +2604,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "silicon",
@@ -2664,7 +2664,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "silicon",
@@ -2718,7 +2718,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -2803,7 +2803,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -2862,7 +2862,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -2915,11 +2915,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3011,7 +3011,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3064,7 +3064,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3117,11 +3117,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3207,7 +3207,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3266,7 +3266,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3319,11 +3319,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3409,7 +3409,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3462,7 +3462,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3515,11 +3515,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3605,7 +3605,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3664,7 +3664,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3717,11 +3717,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3807,7 +3807,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3860,7 +3860,7 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -3913,11 +3913,11 @@
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): k1 = b & 0xE — nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
+              "tag": "dspcore.h b_op(): k1 = b & 0xE \u2014 nibble bit 0 is inert, the family runs at the odd nibble. Model-consistency (the even nibble is measured); enters at `inferred`."
             },
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h b_op(): Y = mode ? immY : regs — this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
+              "tag": "dspcore.h b_op(): Y = mode ? immY : regs \u2014 this family takes an immediate with no guard. Model-consistency; enters at `inferred`."
             },
             {
               "kind": "measured-on-hardware",
@@ -4653,12 +4653,12 @@
             "D",
             "Y"
           ],
-          "result": "shadow-bank SAVE (measured 2026-12-21, live DSP5, vol2 §6; verified r0/r1/r4/r5): shadow[d] <- pre-bundle r[d]; r[d] unchanged, co-bundled arithmetic sees the pre-op value. Window law (measured 2026-12-24, probe_f6_shadow_window): SAVE rD frees rD for reuse, POP rD (Y=1) restores it; one slot per register number, latest-SAVE-wins (no nesting); POP/PEEK on an empty slot writes nothing; co-bundled SAVE+SAVE and POP+POP legal (stock form), co-bundled Y=2 (PEEK) with POP = UNDEFINED (reads slot garbage) - never emit Y=2 co-bundled. D field = f-family 8+d register index. Stock seg42: 200 sites, all Y=0/1 SAVE/POP pairs around the mac/mul pairs on the 2143/2144/2149/214a/212a/212b/21c0../21f0.. position/state registers.",
+          "result": "shadow-bank SAVE (measured 2026-12-21, live DSP5, vol2 \u00a76; verified r0/r1/r4/r5): shadow[d] <- pre-bundle r[d]; r[d] unchanged, co-bundled arithmetic sees the pre-op value. Window law (measured 2026-12-24, probe_f6_shadow_window): SAVE rD frees rD for reuse, POP rD (Y=1) restores it; one slot per register number, latest-SAVE-wins (no nesting); POP/PEEK on an empty slot writes nothing; co-bundled SAVE+SAVE and POP+POP legal (stock form), co-bundled Y=2 (PEEK) with POP = UNDEFINED (reads slot garbage) - never emit Y=2 co-bundled. D field = f-family 8+d register index. Stock seg42: 200 sites, all Y=0/1 SAVE/POP pairs around the mac/mul pairs on the 2143/2144/2149/214a/212a/212b/21c0../21f0.. position/state registers.",
           "evidence": [
             {
               "kind": "documented",
               "tag": "measured 2026-12-21",
-              "tool": "vol2 §6 (live DSP5 2026-12-21, r0/r1/r4/r5)"
+              "tool": "vol2 \u00a76 (live DSP5 2026-12-21, r0/r1/r4/r5)"
             },
             {
               "kind": "measured",
@@ -4704,7 +4704,7 @@
             {
               "kind": "documented",
               "tag": "measured 2026-12-21",
-              "tool": "vol2 §6 (live DSP5 2026-12-21, r0/r1/r4/r5)"
+              "tool": "vol2 \u00a76 (live DSP5 2026-12-21, r0/r1/r4/r5)"
             },
             {
               "kind": "measured",
@@ -4750,7 +4750,7 @@
             {
               "kind": "documented",
               "tag": "measured 2026-12-21",
-              "tool": "vol2 §6 (live DSP5 2026-12-21, r0/r1/r4/r5)"
+              "tool": "vol2 \u00a76 (live DSP5 2026-12-21, r0/r1/r4/r5)"
             },
             {
               "kind": "measured",
@@ -4807,12 +4807,12 @@
             "D",
             "Y"
           ],
-          "result": "shadow-bank forms Y=3..7: measured no-op (vol2 §6).",
+          "result": "shadow-bank forms Y=3..7: measured no-op (vol2 \u00a76).",
           "evidence": [
             {
               "kind": "documented",
               "tag": "measured 2026-12-21",
-              "tool": "vol2 §6"
+              "tool": "vol2 \u00a76"
             }
           ]
         },
@@ -7283,7 +7283,7 @@
           "evidence": [
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h mac(): `d >= 8 && op1 < 4` returns — the /2 path needs a P2 term (core_architecture.md 5.4, documented guard law). Model-consistency."
+              "tag": "dspcore.h mac(): `d >= 8 && op1 < 4` returns \u2014 the /2 path needs a P2 term (core_architecture.md 5.4, documented guard law). Model-consistency."
             }
           ],
           "evidence_note": "bit 9 is documented and the corpus sets it whenever C is used, but no measured example has it set: inferred",
@@ -10251,7 +10251,7 @@
           "evidence": [
             {
               "kind": "model-consistency",
-              "tag": "dspcore.h mac(): `if (op1 < 2 …) return` — no product terms exist for op1 0/1; the ISA guard law (core_architecture.md 5.4, 20-form x 1536-case sweep 2026-10-29). Model-consistency."
+              "tag": "dspcore.h mac(): `if (op1 < 2 \u2026) return` \u2014 no product terms exist for op1 0/1; the ISA guard law (core_architecture.md 5.4, 20-form x 1536-case sweep 2026-10-29). Model-consistency."
             }
           ],
           "quarantine": {
@@ -12810,7 +12810,7 @@
           "evidence": [
             {
               "kind": "model-consistency",
-              "tag": "dspdec.h T dispatch: modes 0x28/0x9B/0xA9/0xDA/0xDB/0xDE/0xDF/0xD0..0xD7/0xFE/0xFF build a unit; every other mode falls through `add = 0` — the core executes nothing (dspcore.h never sees the word). Model-consistency; `inferred` (probes queued)."
+              "tag": "dspdec.h T dispatch: modes 0x28/0x9B/0xA9/0xDA/0xDB/0xDE/0xDF/0xD0..0xD7/0xFE/0xFF build a unit; every other mode falls through `add = 0` \u2014 the core executes nothing (dspcore.h never sees the word). Model-consistency; `inferred` (probes queued)."
             }
           ],
           "shows": [
@@ -13319,7 +13319,10 @@
     "0x114": {
       "layout": "MMTNN",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMT, replacing heuristic TRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification."
+      "$doc": "2026-12-13 silicon-verified unit prefix (MMT, replacing heuristic TRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification.",
+      "status_by_length": {
+        "5": "measured"
+      }
     },
     "0x118": {
       "layout": "MABN",
@@ -13510,6 +13513,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCC, replacing heuristic ACCI): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [4] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "3": "measured",
         "4": "measured"
       }
     },
@@ -13570,6 +13574,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBB, replacing heuristic AAAAIIIIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "11": "measured"
       }
     },
@@ -13578,6 +13583,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBC, replacing heuristic AAAAIIIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [7, 10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "7": "measured",
         "10": "measured"
       }
@@ -13587,6 +13593,7 @@
       "status": "inferred",
       "$doc": "2026-10-20 review: layout from spec 12 (was MMATN). Reassembles 20 of 20 corpus instances (was 0). | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "10": "measured"
       }
     },
@@ -13595,6 +13602,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMCT, replacing heuristic MMATNNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [7, 9, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "7": "measured",
         "9": "measured",
         "11": "measured"
@@ -13610,12 +13618,16 @@
     },
     "0x248": {
       "layout": "MABBN",
-      "status": "inferred"
+      "status": "inferred",
+      "status_by_length": {
+        "5": "measured"
+      }
     },
     "0x250": {
       "layout": "MABCN",
       "status": "inferred",
       "status_by_length": {
+        "5": "measured",
         "6": "measured",
         "7": "measured"
       },
@@ -13649,6 +13661,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBBT, replacing heuristic AAATRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "7": "measured"
       }
     },
@@ -13657,6 +13670,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBCT, replacing heuristic MAATNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [6, 7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "6": "measured",
         "7": "measured"
       }
@@ -13713,6 +13727,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBC, replacing heuristic AAAAII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "4": "measured",
         "6": "measured"
       }
     },
@@ -13896,6 +13911,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCTT, replacing heuristic ACIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [5, 6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "4": "measured",
         "5": "measured",
         "6": "measured"
       }
@@ -13910,6 +13926,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (CCCT, replacing heuristic ACCTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [5, 7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "4": "measured",
         "5": "measured",
         "7": "measured"
       }
@@ -13989,7 +14006,8 @@
       },
       "$doc": "G9.5 item 2 syntax fit (2026-12-09, regenerated by mc-1r1/tools/gen_isa_promotion.py): per-word constant-bit masks fitted by mc-1r1/tools/fit_class_layouts.py over the loader catalog (docs/kernels/inferred_layouts.json); patterns pin fitted const fields plus bits constant across each fitted [min,max] domain, minus bits free in any variant of the unit form (spec 14, DISCREPANCIES D3). Templates law: re/dsp_templates.txt. Instances per length: 5:100, 6:61, 7:13. Syntax fit: unit semantics unprobed (mc-1r1/docs/kernels/g9_5_probes.json); this entry certifies nothing above inferred. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [4, 5, 7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
-        "6": "measured"
+        "6": "measured",
+        "7": "measured"
       },
       "$probe": "PROMOTED 2026-12-10 (per-length grammar, reveng e18f7c6): status_by_length {6: measured} - len6 ONLY. Evidence: probe3 battery #10 set v3/10/0x3b0/len6, 12/12 seeds IEEE+RAW on clean positions 0-4/6 (shadow 5/7 excluded; cure-window sidecar rows excluded; docs/kernels/probe3_fit10_verdicts.json verdict match-clean6, disposition promoted). 0x3b0/len5 4/12 and 0x3b0/len7 1/12 program-context model-transfer REFUTED (layout constants of lengths 5/7 not probe-certified; probes-v4 item) - those lengths STAY inferred (class default), the refuted lines' promotion is blocked by law. History: the class-level inferred->measured step (reveng ebc1d67) was REVERTED by audit (5b9cfb8): it listed 133 corpus lines measured - audit replay reproduces exactly 133 violations exit 1 (100 len5 + 31 len6 + 2 len7, SEG 42, 49-58; raw->measured is never one step). Census effect of this promotion, verified line-by-line (tools/check_promotion_partition.py moved records + status_by_class_len): 31 len6 lines inferred->measured (SEG 42, 49-58); the 102 len5/len7 listing lines and all 41 raw lines of the class UNTOUCHED."
     },
@@ -14048,6 +14066,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBBCT, replacing heuristic MMMMMTNNNNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "13": "measured"
       }
     },
@@ -14056,6 +14075,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBBT, replacing heuristic MMAATNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [8, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "8": "measured",
         "14": "measured"
       }
@@ -14065,6 +14085,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBBTT, replacing heuristic MMAATTNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [10, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "10": "measured",
         "13": "measured"
       }
@@ -14074,6 +14095,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBBTTT, replacing heuristic MCMATTTNNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "12": "measured"
       }
     },
@@ -14082,6 +14104,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBBTTTT, replacing heuristic MTMATTTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "10": "measured",
         "14": "measured"
       }
     },
@@ -14090,6 +14113,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBCT, replacing heuristic AAAATRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured",
         "12": "measured"
       }
@@ -14099,6 +14123,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBCTT, replacing heuristic MMMATTNNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "10": "measured"
       }
     },
@@ -14107,6 +14132,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBCTTT, replacing heuristic MMMATTTNNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [13, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "13": "measured",
         "14": "measured"
       }
@@ -14120,6 +14146,7 @@
       "status": "inferred",
       "$doc": "re/dsp_templates.txt: MMBTTTNNIIIRRR, verified on master DSP3; two MACs need two N words (spec 4.2) | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 11, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "9": "measured",
         "11": "measured",
         "14": "measured"
@@ -14130,6 +14157,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMBTTTT, replacing heuristic MMATTTTNNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [16] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "16": "measured"
       }
     },
@@ -14138,6 +14166,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMCTT, replacing heuristic MMATTNNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 4/4 corpus body_len(s) [9, 10, 12, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "9": "measured",
         "10": "measured",
         "12": "measured",
@@ -14149,6 +14178,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMCTTT, replacing heuristic MMATTTNNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "15": "measured"
       }
     },
@@ -14228,6 +14258,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MMCTTTTT, replacing heuristic AAATATRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "10": "measured",
         "12": "measured"
       }
     },
@@ -14239,6 +14270,7 @@
       "layout": "MMTTTTNNRR",
       "status": "inferred",
       "status_by_length": {
+        "8": "measured",
         "10": "measured",
         "12": "measured",
         "13": "measured",
@@ -14516,6 +14548,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABBCT, replacing heuristic MMAAATNNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [10, 11, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured",
         "11": "measured",
         "14": "measured"
@@ -14526,6 +14559,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABBCTTT, replacing heuristic MMAAATTTNNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [13, 14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "13": "measured",
         "14": "measured"
       }
@@ -14545,6 +14579,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABBTTT, replacing heuristic MAAATTTNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "14": "measured"
       }
     },
@@ -14553,6 +14588,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABCCT, replacing heuristic AAACCTRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured"
       }
     },
@@ -14566,6 +14602,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABCCTTT, replacing heuristic MCMCCTTTNNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "13": "measured"
       }
     },
@@ -14593,6 +14630,7 @@
       "layout": "MABTTTTNRRRR",
       "status": "inferred",
       "status_by_length": {
+        "8": "measured",
         "12": "measured",
         "13": "measured",
         "14": "measured",
@@ -14606,6 +14644,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MABTTTTT, replacing heuristic MAATTTTTNRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "9": "measured",
         "14": "measured"
       }
     },
@@ -14614,6 +14653,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MACTT, replacing heuristic MAATTNRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 4/4 corpus body_len(s) [9, 11, 12, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured",
         "11": "measured",
         "12": "measured",
@@ -14622,13 +14662,17 @@
     },
     "0x4DA": {
       "layout": "MACTTTN",
-      "status": "inferred"
+      "status": "inferred",
+      "status_by_length": {
+        "7": "measured"
+      }
     },
     "0x4dc": {
       "layout": "MACTTTTN",
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MACTTTT, replacing heuristic MMAATTTNNRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "14": "measured"
       }
     },
@@ -14728,6 +14772,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBBCTTT, replacing heuristic MAAATTTNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "11": "measured"
       }
     },
@@ -14735,6 +14780,7 @@
       "layout": "MBBTTN",
       "status": "inferred",
       "status_by_length": {
+        "6": "measured",
         "10": "measured",
         "11": "measured",
         "12": "measured"
@@ -14749,6 +14795,7 @@
       "layout": "MBBTTTTNRRR",
       "status": "inferred",
       "status_by_length": {
+        "8": "measured",
         "12": "measured"
       },
       "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4."
@@ -14758,6 +14805,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBCCTT, replacing heuristic MACATTNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured"
       }
     },
@@ -14766,6 +14814,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBCTT, replacing heuristic MMCTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "11": "measured"
       }
     },
@@ -14774,6 +14823,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBCTTTT, replacing heuristic TMCTTTTNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "15": "measured"
       }
     },
@@ -14786,6 +14836,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBTTTT, replacing heuristic MATTTTNRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 4/4 corpus body_len(s) [11, 13, 14, 15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured",
         "13": "measured",
         "14": "measured",
@@ -14797,6 +14848,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MBTTTTT, replacing heuristic MMTTTTTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "13": "measured"
       }
     },
@@ -14805,6 +14857,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MCCTTTT, replacing heuristic MMCAATTTNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "11": "measured"
       }
     },
@@ -14812,6 +14865,7 @@
       "layout": "MCTTTNRRR",
       "status": "inferred",
       "status_by_length": {
+        "6": "measured",
         "8": "measured",
         "9": "measured",
         "10": "measured",
@@ -14825,6 +14879,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MCTTTT, replacing heuristic TMTTTTNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "14": "measured"
       }
     },
@@ -14833,6 +14888,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MCTTTTT, replacing heuristic MATTTTTNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "11": "measured"
       }
     },
@@ -14853,6 +14909,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (MTTTTTT, replacing heuristic TTMTTTTNRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "15": "measured"
       }
     },
@@ -14952,6 +15009,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABBC, replacing heuristic AAAAIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [6, 8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "6": "measured",
         "8": "measured"
       }
@@ -14961,6 +15019,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABBCT, replacing heuristic MAAAATNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [8, 9, 10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "8": "measured",
         "9": "measured",
         "10": "measured"
@@ -14975,6 +15034,7 @@
       "layout": "AABBCTTTIIRR",
       "status": "inferred",
       "status_by_length": {
+        "8": "measured",
         "13": "measured"
       },
       "$doc": "2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4."
@@ -14989,6 +15049,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABBTT, replacing heuristic AAAATTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [8, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "8": "measured",
         "12": "measured"
       }
@@ -14998,6 +15059,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABBTTT, replacing heuristic AAAATTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 5/5 corpus body_len(s) [10, 11, 12, 13, 15] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured",
         "11": "measured",
         "12": "measured",
@@ -15010,6 +15072,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABBTTTT, replacing heuristic MAAATTTTNRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [12, 14, 16] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "12": "measured",
         "14": "measured",
         "16": "measured"
@@ -15029,6 +15092,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AABCCTT, replacing heuristic MAACCTTNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 4/4 corpus body_len(s) [10, 11, 12, 13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured",
         "11": "measured",
         "12": "measured",
@@ -15054,6 +15118,7 @@
       "layout": "AABCTTTTRRRI",
       "status": "inferred",
       "status_by_length": {
+        "8": "measured",
         "11": "measured",
         "15": "measured"
       },
@@ -15084,6 +15149,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AACCCT, replacing heuristic MMAAATNNR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured"
       }
     },
@@ -15269,6 +15335,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AACCTTT, replacing heuristic MAACTTTNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [11, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured",
         "12": "measured"
       }
@@ -15353,6 +15420,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AACTTT, replacing heuristic MAATTTNRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [9, 11, 12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured",
         "11": "measured",
         "12": "measured"
@@ -15363,6 +15431,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AACTTTT, replacing heuristic AAATTTTRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [14, 16] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "14": "measured",
         "16": "measured"
       }
@@ -15372,6 +15441,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (AACTTTTT, replacing heuristic AAATTTTTRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "13": "measured"
       }
     },
@@ -15588,6 +15658,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBCC, replacing heuristic AAAACIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "8": "measured"
       }
     },
@@ -15596,6 +15667,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBCCTT, replacing heuristic AAACATTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured"
       }
     },
@@ -15613,6 +15685,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBCTT, replacing heuristic AAAATTRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [7, 8, 10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "7": "measured",
         "8": "measured",
         "10": "measured"
@@ -15623,6 +15696,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBCTTT, replacing heuristic AAAATTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured"
       }
     },
@@ -15631,6 +15705,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBCTTTT, replacing heuristic ABBCTTTI): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [13] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "13": "measured"
       }
     },
@@ -15649,6 +15724,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABBTTTT, replacing heuristic MMAATTTNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured"
       }
     },
@@ -15657,6 +15733,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABCCC, replacing heuristic AACCIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "7": "measured"
       }
     },
@@ -15670,6 +15747,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABCCTTT, replacing heuristic MMCATTTNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured"
       }
     },
@@ -15677,6 +15755,7 @@
       "layout": "ABCTTRR",
       "status": "inferred",
       "status_by_length": {
+        "5": "measured",
         "7": "measured",
         "8": "measured"
       },
@@ -15707,6 +15786,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ABTTTTT, replacing heuristic AATTTTTRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [14] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "14": "measured"
       }
     },
@@ -15715,6 +15795,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCCCTT, replacing heuristic MCCMCTTNNRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured"
       }
     },
@@ -15723,6 +15804,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCCT, replacing heuristic AACCTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "8": "measured"
       }
     },
@@ -15731,6 +15813,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCCTT, replacing heuristic CCCCTTRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "8": "measured"
       }
     },
@@ -15739,6 +15822,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCTT, replacing heuristic ACIIIII): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 3/3 corpus body_len(s) [6, 7, 8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "6": "measured",
         "7": "measured",
         "8": "measured"
@@ -15749,6 +15833,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCTTT, replacing heuristic CCCTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [9, 10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured",
         "10": "measured"
       }
@@ -15758,6 +15843,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACCTTTT, replacing heuristic MAATTTTNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "12": "measured"
       }
     },
@@ -15765,6 +15851,7 @@
       "layout": "ACTTTRR",
       "status": "inferred",
       "status_by_length": {
+        "5": "measured",
         "7": "measured",
         "8": "measured",
         "9": "measured",
@@ -15777,6 +15864,7 @@
       "layout": "ACTTTTRRRR",
       "status": "inferred",
       "status_by_length": {
+        "6": "measured",
         "12": "measured",
         "13": "measured"
       },
@@ -15785,13 +15873,17 @@
     "0x634": {
       "layout": "ACTTTTT",
       "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (ACTTTTT, replacing heuristic CI): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification."
+      "$doc": "2026-12-13 silicon-verified unit prefix (ACTTTTT, replacing heuristic CI): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification.",
+      "status_by_length": {
+        "7": "measured"
+      }
     },
     "0x636": {
       "layout": "ACTTTTTT",
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (ACTTTTTT, replacing heuristic ACTATTTTRRRRRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [16, 17] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "8": "measured",
         "16": "measured",
         "17": "measured"
       }
@@ -15833,6 +15925,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BBCTT, replacing heuristic AAATTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [6] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "6": "measured"
       }
     },
@@ -15846,6 +15939,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BBTTTT, replacing heuristic AATTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured"
       }
     },
@@ -15854,6 +15948,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BBTTTTT, replacing heuristic MATTTTTNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "12": "measured"
       }
     },
@@ -15867,6 +15962,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCCCTTT, replacing heuristic ACACTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [10] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "10": "measured"
       }
     },
@@ -15875,6 +15971,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCCTT, replacing heuristic ACATTR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 2/2 corpus body_len(s) [6, 7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "6": "measured",
         "7": "measured"
       }
@@ -15894,6 +15991,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCCTTTT, replacing heuristic AAATTTTRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "7": "measured",
         "11": "measured"
       }
     },
@@ -15907,6 +16005,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BCTTTT, replacing heuristic AATTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [9] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "9": "measured"
       }
     },
@@ -15915,6 +16014,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BTTTT, replacing heuristic MATTTNRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 4/4 corpus body_len(s) [7, 8, 9, 11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "7": "measured",
         "8": "measured",
         "9": "measured",
@@ -15926,6 +16026,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (BTTTTT, replacing heuristic ATTTTTRRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [11] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "11": "measured"
       }
     },
@@ -15934,6 +16035,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (CCCCTT, replacing heuristic CMMATTNNRRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [12] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "12": "measured"
       }
     },
@@ -15952,6 +16054,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (CCTTT, replacing heuristic ACTTTRRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [8] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "5": "measured",
         "8": "measured"
       }
     },
@@ -15972,6 +16075,7 @@
       "status": "inferred",
       "$doc": "2026-12-13 silicon-verified unit prefix (CTTTTT, replacing heuristic CAAAAAAI): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification. | 2026-12-14 silicon N/R/I slot-array verification: 1/1 corpus body_len(s) [7] passed M->N, T->R, and exact PC-advance on MC-101 DSP4.",
       "status_by_length": {
+        "6": "measured",
         "7": "measured"
       }
     },
