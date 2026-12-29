@@ -283,6 +283,8 @@ pub enum OpKind {
     PhAbs,
     PhClamp,
     PhWrap,
+    Frac,
+    FloorQ14,
     PhTri,
     PhMod2,
     PhNeg,
@@ -340,7 +342,7 @@ impl OpKind {
         Self::Newton, Self::Newton1, Self::Mac, Self::Min, Self::Max, Self::Abs,
         Self::MaxAbs, Self::AbsAdd, Self::SubAbs, Self::ScalePow2, Self::Frexp,
         Self::Ldexp, Self::Bitwise, Self::Bic, Self::PhAdd, Self::PhSub, Self::PhAbs,
-        Self::PhClamp, Self::PhWrap, Self::PhTri, Self::PhMod2, Self::PhNeg,
+        Self::PhClamp, Self::PhWrap, Self::Frac, Self::FloorQ14, Self::PhTri, Self::PhMod2, Self::PhNeg,
         Self::DivSeed, Self::RecipSeed, Self::SqrtSplit, Self::ExpSplit, Self::Log2Split,
         Self::AtanhSplit, Self::Sign, Self::Floor, Self::Ceil, Self::ReadF5,
         Self::AddHMod512, Self::ShadowSave, Self::ShadowPop, Self::ShadowPeek, Self::ShadowNoop,
@@ -353,6 +355,7 @@ impl OpKind {
     pub const fn sig(self) -> OpSig {
         match self {
             Self::Mov | Self::Abs | Self::PhAbs | Self::PhClamp | Self::PhWrap
+            | Self::Frac | Self::FloorQ14
             | Self::PhTri | Self::PhMod2 | Self::PhNeg | Self::Sign | Self::Floor
             | Self::Ceil | Self::AddHMod512 | Self::LoadRegIndirect | Self::ScalePow2 => {
                 OpSig { inputs: Some(1), outputs: 1, takes_ref_slot: None }

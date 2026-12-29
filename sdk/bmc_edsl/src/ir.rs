@@ -393,6 +393,10 @@ pub enum Op {
     PhAbs(ValueId),
     PhClamp(ValueId),
     PhWrap(ValueId),
+    /// `f4 rD, rY` (`Y < 8`): `rY - floor(rY)` in `[0, 1)`.
+    Frac(ValueId),
+    /// `f4 rD, -rY` (`Y >= 8`): `floor(rY * 16384) / 16384` (Q14 index floor).
+    FloorQ14(ValueId),
     PhTri(ValueId),
     PhMod2(ValueId),
     PhNeg(ValueId),
@@ -673,6 +677,8 @@ impl Op {
             | Self::PhAbs(x)
             | Self::PhClamp(x)
             | Self::PhWrap(x)
+            | Self::Frac(x)
+            | Self::FloorQ14(x)
             | Self::PhTri(x)
             | Self::PhMod2(x)
             | Self::PhNeg(x)

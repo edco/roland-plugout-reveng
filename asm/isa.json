@@ -4500,7 +4500,10 @@
             },
             "b11_8": 15,
             "f_family": 1,
-            "mode": 0
+            "mode": 0,
+            "Y": {
+              "lt": 8
+            }
           },
           "fields": {
             "D": {
@@ -4521,12 +4524,54 @@
             "D",
             "Y"
           ],
-          "result": "rD <- r(Y & 7)",
+          "result": "rD <- rY - floor(rY) (fractional part in [0, 1); live DSP0 2026-12-29: f4(-0.25)=0.75, f4(1.25)=0.25, f4(-1.25)=0.75)",
           "evidence": [
             {
-              "kind": "documented",
-              "tag": "measured 2026-10-17",
-              "tool": "re/dsphops.py"
+              "kind": "measured-on-hardware",
+              "tag": "DSP0 2026-12-29",
+              "note": "Y<8: frac(rY) in [0, 1); Y>=8: floor_q14(rY) = floor(rY*16384)/16384"
+            }
+          ]
+        },
+        {
+          "mnemonic": "f4",
+          "status": "measured",
+          "when": {
+            "D": {
+              "ge": 8
+            },
+            "b11_8": 15,
+            "f_family": 1,
+            "mode": 0,
+            "Y": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "D": {
+              "from": "D",
+              "add": 8,
+              "$doc": "spec 6.3/6.4: the field is 8 + d for these families"
+            },
+            "b11_8": 15,
+            "f_family": 1,
+            "mode": 0,
+            "Y": "Y",
+            "X": {
+              "free": true,
+              "$doc": "bits 8-6 are not a source register in a nibble-F form"
+            }
+          },
+          "shows": [
+            "D",
+            "Y"
+          ],
+          "result": "rD <- floor(r(Y & 7) * 16384) / 16384 (Q14 index floor, step 0x00040000; live DSP0 2026-12-29)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0 2026-12-29",
+              "note": "f4 r7, -r3: 0.1234567 -> 0x1f980000, -0.7654321 -> 0xac3f4000, -2^-28 -> -1/16384 (0x80040000)"
             }
           ]
         },
@@ -10348,51 +10393,6 @@
           ]
         },
         {
-          "mnemonic": "ld",
-          "status": "measured",
-          "when": {
-            "mode": {
-              "in": [
-                62,
-                14,
-                16,
-                18
-              ]
-            },
-            "R": {
-              "lt": 8
-            }
-          },
-          "fields": {
-            "R": "R",
-            "mode": {
-              "one_of": [
-                62,
-                14,
-                16,
-                18
-              ]
-            },
-            "Y": {
-              "slot": true
-            }
-          },
-          "uses_slot": true,
-          "result": "alias mode bytes 3e/0e/10/12 = the same access as fe: DSP5 2026-12-24 (probe_emission_parity), st r2 -> bank2[2143] + ld readback at every mode; bank-0 ring-cell reads of the same stores see 0 = law-5 rotation, not mode death. The assembler always writes fe",
-          "evidence": [
-            {
-              "kind": "measured",
-              "tag": "measured",
-              "tool": "mc-1r1/tools/probe_emission_parity.py",
-              "note": "alias modes 3e/0e/10/12: LIVE, same access as fe — DSP5 2026-12-24 (probe_emission_parity): st r2 -> bank2[2143] + plain ld readback returned 8.0 at every alias mode. An initial bank-0 probe read 0; that is the law-5 DT-ring rotation shifting the captured slot, not a dead mode"
-            }
-          ],
-          "shows": [
-            "R",
-            "ref"
-          ]
-        },
-        {
           "mnemonic": "stf",
           "status": "measured",
           "when": {
@@ -10420,55 +10420,6 @@
               "tag": "measured",
               "tool": "mc-1r1/tools/probe_emission_parity.py",
               "note": "mode 0xff performs the SAME access as 0xfe: live-verified on DSP5 2026-12-24 (stf r2 -> bank2[2143] + ld readback = 8.0 = the fe value; stock seg42 ldf x58 + stf x66 execute on silicon). NOTE: the same probe on bank-0 DT RING cells reads 0 — that is the law-5 ring rotation (the captured slot shifts), NOT a dead mode; alias modes verified live in bank 2 (see the ld/st mode-variant evidence)"
-            }
-          ],
-          "shows": [
-            "R",
-            "ref"
-          ]
-        },
-        {
-          "mnemonic": "st",
-          "status": "measured",
-          "when": {
-            "mode": {
-              "in": [
-                62,
-                14,
-                16,
-                18
-              ]
-            },
-            "R": {
-              "ge": 8
-            }
-          },
-          "fields": {
-            "R": {
-              "from": "R",
-              "add": 8,
-              "$doc": "spec 5.3: a store encodes r(R-8) as field R = 8 + register"
-            },
-            "mode": {
-              "one_of": [
-                62,
-                14,
-                16,
-                18
-              ]
-            },
-            "Y": {
-              "slot": true
-            }
-          },
-          "uses_slot": true,
-          "result": "alias mode bytes 3e/0e/10/12 = the same access as fe: DSP5 2026-12-24 (probe_emission_parity), st r2 -> bank2[2143] + ld readback at every mode. The assembler always writes fe",
-          "evidence": [
-            {
-              "kind": "measured",
-              "tag": "measured",
-              "tool": "mc-1r1/tools/probe_emission_parity.py",
-              "note": "alias modes 3e/0e/10/12: LIVE, same access as fe — DSP5 2026-12-24 (probe_emission_parity): st r2 -> bank2[2143] + plain ld readback returned 8.0 at every alias mode. An initial bank-0 probe read 0; that is the law-5 DT-ring rotation shifting the captured slot, not a dead mode"
             }
           ],
           "shows": [
@@ -10563,7 +10514,7 @@
           ]
         },
         {
-          "mnemonic": "ldb5",
+          "mnemonic": "stb5",
           "status": "exact",
           "when": {
             "mode": 222,
@@ -10572,12 +10523,15 @@
             }
           },
           "fields": {
-            "R": "R",
+            "R": {
+              "from": "R",
+              "add": 8
+            },
             "mode": 222,
             "Y": "Y"
           },
           "uses_slot": false,
-          "result": "bank5[floor(h6*16384) + Y] <- rR",
+          "result": "bank5[floor(h6*16384) + Y] <- r(R-8)",
           "evidence": [
             {
               "kind": "documented",
@@ -10619,7 +10573,7 @@
           ]
         },
         {
-          "mnemonic": "ldb5h7",
+          "mnemonic": "stb5h7",
           "status": "exact",
           "when": {
             "mode": 223,
@@ -10628,12 +10582,15 @@
             }
           },
           "fields": {
-            "R": "R",
+            "R": {
+              "from": "R",
+              "add": 8
+            },
             "mode": 223,
             "Y": "Y"
           },
           "uses_slot": false,
-          "result": "bank5[floor(h7*16384) + Y] <- rR",
+          "result": "bank5[floor(h7*16384) + Y] <- r(R-8)",
           "evidence": [
             {
               "kind": "documented",
@@ -11820,6 +11777,242 @@
           ]
         },
         {
+          "mnemonic": "ldidx_h4_inc",
+          "status": "measured",
+          "when": {
+            "mode": 48,
+            "R": {
+              "lt": 8
+            }
+          },
+          "fields": {
+            "R": "R",
+            "mode": 48,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "rR <- bank 0[h4 + Y]; h4 += 1 (mode 0x30, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: 0x30..0x3f are Bank-0 h4..h7 indexed with 6-bit offset ((mode&3)<<4)+Y and post-inc h[4+((mode>>2)&3)] += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "stidx_h4_inc",
+          "status": "measured",
+          "when": {
+            "mode": 48,
+            "R": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "R": {
+              "from": "R",
+              "add": 8
+            },
+            "mode": 48,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "bank 0[h4 + Y] <- r(R-8); h4 += 1 (mode 0x30, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x30 stores bank0[h4+Y] and increments h4 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "ldidx_h5_inc",
+          "status": "measured",
+          "when": {
+            "mode": 52,
+            "R": {
+              "lt": 8
+            }
+          },
+          "fields": {
+            "R": "R",
+            "mode": 52,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "rR <- bank 0[h5 + Y]; h5 += 1 (mode 0x34, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x34 loads bank0[h5+Y] and increments h5 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "stidx_h5_inc",
+          "status": "measured",
+          "when": {
+            "mode": 52,
+            "R": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "R": {
+              "from": "R",
+              "add": 8
+            },
+            "mode": 52,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "bank 0[h5 + Y] <- r(R-8); h5 += 1 (mode 0x34, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x34 stores bank0[h5+Y] and increments h5 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "ldidx_h6_inc",
+          "status": "measured",
+          "when": {
+            "mode": 56,
+            "R": {
+              "lt": 8
+            }
+          },
+          "fields": {
+            "R": "R",
+            "mode": 56,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "rR <- bank 0[h6 + Y]; h6 += 1 (mode 0x38, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x38 loads bank0[h6+Y] and increments h6 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "stidx_h6_inc",
+          "status": "measured",
+          "when": {
+            "mode": 56,
+            "R": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "R": {
+              "from": "R",
+              "add": 8
+            },
+            "mode": 56,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "bank 0[h6 + Y] <- r(R-8); h6 += 1 (mode 0x38, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x38 stores bank0[h6+Y] and increments h6 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "ldidx_h7_inc",
+          "status": "measured",
+          "when": {
+            "mode": 60,
+            "R": {
+              "lt": 8
+            }
+          },
+          "fields": {
+            "R": "R",
+            "mode": 60,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "rR <- bank 0[h7 + Y]; h7 += 1 (mode 0x3c, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x3c loads bank0[h7+Y] and increments h7 += 1."
+            }
+          ]
+        },
+        {
+          "mnemonic": "stidx_h7_inc",
+          "status": "measured",
+          "when": {
+            "mode": 60,
+            "R": {
+              "ge": 8
+            }
+          },
+          "fields": {
+            "R": {
+              "from": "R",
+              "add": 8
+            },
+            "mode": 60,
+            "Y": "Y"
+          },
+          "uses_slot": false,
+          "shows": [
+            "R",
+            "Y"
+          ],
+          "result": "bank 0[h7 + Y] <- r(R-8); h7 += 1 (mode 0x3c, post-inc)",
+          "evidence": [
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP0/DSP5 2026-12-29",
+              "note": "Live DSP0/DSP5 sweep of 0x20..0x3f: mode 0x3c stores bank0[h7+Y] and increments h7 += 1."
+            }
+          ]
+        },
+        {
           "mnemonic": "ldb1_70",
           "status": "measured",
           "when": {
@@ -11837,12 +12030,17 @@
             "R",
             "Y"
           ],
-          "result": "rD <- bank 1[h4 + Y] (mode 0x70)",
+          "result": "rD <- bank 1[h4 + Y]; h4 += 1 (mode 0x70, post-inc)",
           "evidence": [
             {
               "kind": "measured-on-hardware",
               "tag": "P8-S2 2026-12-15",
               "note": "Silicon-verified Bank 1 indexed transfer (mode 0x70: st->B1[2]=3.625 with h4=0, flat->ld=5.125)."
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP5 2026-12-29",
+              "note": "Live DSP5 sweep of 0x60..0x7f: 0x70..0x7f are Bank-1 h4..h7 indexed with 6-bit offset ((mode&3)<<4)+Y and post-inc h[4+((mode>>2)&3)] += 1 (0x70: h4 16->17)."
             }
           ]
         },
@@ -11867,12 +12065,17 @@
             "R",
             "Y"
           ],
-          "result": "bank 1[h4 + Y] <- r(R-8) (mode 0x70)",
+          "result": "bank 1[h4 + Y] <- r(R-8); h4 += 1 (mode 0x70, post-inc)",
           "evidence": [
             {
               "kind": "measured-on-hardware",
               "tag": "P8-S2 2026-12-15",
               "note": "Silicon-verified Bank 1 indexed transfer (mode 0x70: st->B1[2]=3.625 with h4=0, flat->ld=5.125)."
+            },
+            {
+              "kind": "measured-on-hardware",
+              "tag": "DSP5 2026-12-29",
+              "note": "Live DSP5 sweep of 0x60..0x7f: 0x70..0x7f post-increment h[4+((mode>>2)&3)] += 1 (0x70: h4 16->17; matches stock seg24/27 `stidx_h4 r1, 0 | stb1_70 r1, 0`)."
             }
           ]
         },
@@ -12414,19 +12617,15 @@
                 45,
                 46,
                 47,
-                48,
                 49,
                 50,
                 51,
-                52,
                 53,
                 54,
                 55,
-                56,
                 57,
                 58,
                 59,
-                60,
                 61,
                 62,
                 63,

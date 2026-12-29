@@ -8,18 +8,10 @@ schema_version = 1
 [[rules]]
 family = "alu_a"
 mnemonic = "add3"
-# DSP5 silicon law (2026-12-22, k42 Tier-2a cert): the add-unit 3-input form
-# does NOT match the single-round `(a+b+c).round()` model (bit-exact diff at
-# 0x2590 when CP-SAT covered a 3-input node with it; 14/16 `sum8`-covered
-# sites matched). 3-input single-round IR nodes must use `sum8`.
-# This mnemonic must NEVER appear in emitted code; `emit_asm.py` enforces
-# that as a hard link-time guard (keeping it emittable-as-candidate is
-# load-bearing for sec0 packing: policy lift_only costs +50 sec0 bundles).
-# `emit_forbidden` makes CP-SAT treat it as candidate-only: normal solves
-# keep the packing freedom (and never pick it in practice); on a pick the
-# scheduler re-solves the block with a hard constraint, so the link-time
-# guard no longer flakes.
-emit_forbidden = true
+# Live-verified on DSP2 silicon (2026-12-29): `add3 rD, rX, Y` (`rD <- rD + rX + Y`,
+# including `-rY` and `#imm`) is 100% bit-identical to single-round `sum8` (even on
+# `1 + 2^-30 + -1 = 0x00000004`). The earlier 2026-12-22 diff at 0x2590 was caused
+# by `emit_asm.py` failing to strip `dest_read(D)` from `in_regs`, now fixed.
 [rules.action]
 kind = "map"
 op = "add3"
@@ -90,6 +82,8 @@ outputs = [{ to = "field", name = "D" }]
 [[rules]]
 family = "alu_a"
 mnemonic = "subxy"
+# Live-verified on DSP0 & DSP2 silicon (2026-12-29): `subxy rD, rX, Y` computes
+# `Y - rX` (reg, `-rY`, and `#imm16/#imm24` all exact; 1,709 stock corpus uses).
 [rules.action]
 kind = "map"
 op = "sub"
@@ -699,9 +693,24 @@ outputs = [
 [[rules]]
 family = "f_words"
 mnemonic = "f4"
+# Live-verified DSP0 (2026-12-29): Y < 8 (`f4 rD, rY`) computes `rY - floor(rY)` in `[0, 1)`.
+[rules.selector.when_cmp]
+Y = "lt8"
 [rules.action]
 kind = "map"
-op = "mov" # Unit-B register copy: rD <- r(Y & 7)
+op = "frac"
+inputs = [{ from = "field", name = "Y" }]
+outputs = [{ to = "field", name = "D" }]
+
+[[rules]]
+family = "f_words"
+mnemonic = "f4"
+# Live-verified DSP0 (2026-12-29): Y >= 8 (`f4 rD, -rY`) computes `floor(rY * 16384) / 16384` (Q14 floor).
+[rules.selector.when_cmp]
+Y = "ge8"
+[rules.action]
+kind = "map"
+op = "floor_q14"
 inputs = [{ from = "field", name = "Y" }]
 outputs = [{ to = "field", name = "D" }]
 
@@ -1673,21 +1682,6 @@ outputs = [{ to = "field", name = "R" }]
 
 [[rules]]
 family = "transfer"
-mnemonic = "ld"
-# alias modes 62/14/16/18: measured DEAD on DSP5 2026-12-24
-# (tools/probe_emission_parity.py: no access performed) — stays decode-only.
-policy = "lift_only"
-[rules.selector]
-when_in = { mode = [62, 14, 16, 18] }
-when_cmp = { R = "lt8" }
-[rules.action]
-kind = "map"
-op = "load_direct"
-inputs = [{ from = "ref_slot" }]
-outputs = [{ to = "field", name = "R" }]
-
-[[rules]]
-family = "transfer"
 mnemonic = "stf"
 # Mode-0xff 10-bit h4..h7-indexed store with optional post-increment (DSP4
 # silicon-verified 2026-12-28, Law 27): 16-bit ref word encodes
@@ -1699,19 +1693,6 @@ policy = "both"
 [rules.action]
 kind = "map"
 op = "store_indexed"
-inputs = [{ from = "field", name = "R" }, { from = "ref_slot" }]
-outputs = []
-
-[[rules]]
-family = "transfer"
-mnemonic = "st"
-policy = "lift_only"
-[rules.selector]
-when_in = { mode = [62, 14, 16, 18] }
-when_cmp = { R = "ge8" }
-[rules.action]
-kind = "map"
-op = "store_direct"
 inputs = [{ from = "field", name = "R" }, { from = "ref_slot" }]
 outputs = []
 
@@ -1813,7 +1794,113 @@ outputs = []
 bank = 0
 hreg = 7
 
-# --- Bank 1 indexed (h4..h6 + mode 0x70 alt) ---
+# --- Bank 0 indexed with post-increment (modes 0x30/0x34/0x38/0x3c; Law 38) ---
+
+[[rules]]
+family = "transfer"
+mnemonic = "ldidx_h4_inc"
+[rules.action]
+kind = "map"
+op = "load_indexed"
+inputs = []
+outputs = [{ to = "field", name = "R" }]
+[rules.action.attrs]
+bank = 0
+hreg = 4
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "stidx_h4_inc"
+[rules.action]
+kind = "map"
+op = "store_indexed"
+inputs = [{ from = "field", name = "R" }]
+outputs = []
+[rules.action.attrs]
+bank = 0
+hreg = 4
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "ldidx_h5_inc"
+[rules.action]
+kind = "map"
+op = "load_indexed"
+inputs = []
+outputs = [{ to = "field", name = "R" }]
+[rules.action.attrs]
+bank = 0
+hreg = 5
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "stidx_h5_inc"
+[rules.action]
+kind = "map"
+op = "store_indexed"
+inputs = [{ from = "field", name = "R" }]
+outputs = []
+[rules.action.attrs]
+bank = 0
+hreg = 5
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "ldidx_h6_inc"
+[rules.action]
+kind = "map"
+op = "load_indexed"
+inputs = []
+outputs = [{ to = "field", name = "R" }]
+[rules.action.attrs]
+bank = 0
+hreg = 6
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "stidx_h6_inc"
+[rules.action]
+kind = "map"
+op = "store_indexed"
+inputs = [{ from = "field", name = "R" }]
+outputs = []
+[rules.action.attrs]
+bank = 0
+hreg = 6
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "ldidx_h7_inc"
+[rules.action]
+kind = "map"
+op = "load_indexed"
+inputs = []
+outputs = [{ to = "field", name = "R" }]
+[rules.action.attrs]
+bank = 0
+hreg = 7
+post_inc = true
+
+[[rules]]
+family = "transfer"
+mnemonic = "stidx_h7_inc"
+[rules.action]
+kind = "map"
+op = "store_indexed"
+inputs = [{ from = "field", name = "R" }]
+outputs = []
+[rules.action.attrs]
+bank = 0
+hreg = 7
+post_inc = true
+
+# --- Bank 1 indexed (h4..h6 + mode 0x70 post-inc) ---
 
 [[rules]]
 family = "transfer"
@@ -1842,7 +1929,9 @@ hreg = 4
 [[rules]]
 family = "transfer"
 mnemonic = "ldb1_70"
-policy = "lift_only"
+# Live DSP5 silicon-verified (2026-12-29, Law 38): mode 0x70 is Bank-1 h4-indexed
+# WITH post-increment (`h4 += 1`), distinct from non-post-inc `ldb1idx_h4` (0x60).
+policy = "both"
 [rules.action]
 kind = "map"
 op = "load_indexed"
@@ -1851,15 +1940,15 @@ outputs = [{ to = "field", name = "R" }]
 [rules.action.attrs]
 bank = 1
 hreg = 4
+post_inc = true
 
 [[rules]]
 family = "transfer"
 mnemonic = "stb1_70"
-# T4 promotion (2026-12-24): bank1[h4 + Y] <- r(R-8), mode 0x70, law
-# ALREADY silicon-measured (isa.json P8-S2 2026-12-15: st->B1[2]=3.625
-# with h4=0). Stock corpus x12/4 segs (seg24/27 co-bundles
-# `stidx_h4 r1, 0 | stb1_70 r1, 0`, word 0x9700). Sim pin
-# `silicon_laws::law30_stb1_70_bank1_h4_emission`.
+# Live DSP5 silicon-verified (2026-12-29, Law 38): mode 0x70 is Bank-1 h4-indexed
+# WITH post-increment (`h4 += 1`), distinct from non-post-inc `stb1idx_h4` (0x60).
+# Stock corpus x12/4 segs (seg24/27 co-bundles `stidx_h4 r1, 0 | stb1_70 r1, 0`,
+# clearing Bank 0 + Bank 1 in lockstep with one h4 += 1 per bundle).
 policy = "both"
 [rules.action]
 kind = "map"
@@ -1869,6 +1958,7 @@ outputs = []
 [rules.action.attrs]
 bank = 1
 hreg = 4
+post_inc = true
 
 [[rules]]
 family = "transfer"
@@ -2084,8 +2174,7 @@ hreg = 6
 
 [[rules]]
 family = "transfer"
-mnemonic = "ldb5"
-policy = "lift_only" # mnemonic collides with mode=218 load in asm.py
+mnemonic = "stb5"
 [rules.selector]
 when_eq = { mode = 222 }
 when_cmp = { R = "ge8" }
@@ -2115,8 +2204,7 @@ hreg = 7
 
 [[rules]]
 family = "transfer"
-mnemonic = "ldb5h7"
-policy = "lift_only" # mnemonic collides with mode=219 load in asm.py; emit uses stb5h7_db
+mnemonic = "stb5h7"
 [rules.selector]
 when_eq = { mode = 223 }
 when_cmp = { R = "ge8" }
@@ -2144,7 +2232,8 @@ hreg = 7
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5d"
-policy = "lift_only" # Silicon-verified on DSP0 (2026-12-29): ldb5d/ldb5ds do NOT address fixed [0xa000+imm] when h5 != 0; direct Bank-5 loads/stores must use `ld`/`st`
+# Live-verified on DSP0 & DSP4 (2026-12-29): fixed Bank-5 direct load `[0xa000 + 16*N + Y]`
+# (`0xa000..0xa07f`), completely independent of `h4..h7` (tested h4/h5/h6/h7 in {0,1,2,4,16}).
 [rules.action]
 kind = "map"
 op = "load_direct"
@@ -2157,7 +2246,9 @@ table_stride = 16
 [[rules]]
 family = "transfer"
 mnemonic = "ldb5ds"
-policy = "lift_only" # Silicon-verified on DSP0 (2026-12-29): ldb5ds r0, 8, 0 does NOT write [0xa008]
+# Live-verified on DSP0 & DSP4 (2026-12-29): fixed Bank-5 direct store `[0xa000 + 16*N + Y]`
+# (`0xa000..0xa07f`), completely independent of `h4..h7` (tested [a008]/[a00c]/[a013]/[a07f]
+# with h5 in {0,1,4}, h4=0x20, h7=0x40).
 [rules.action]
 kind = "map"
 op = "store_direct"

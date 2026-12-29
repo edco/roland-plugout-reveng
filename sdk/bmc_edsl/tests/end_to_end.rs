@@ -389,12 +389,12 @@ fn e2e_dpc_ldb5d_table_load_roundtrip() {
     .expect("export dpc_ldb5d");
     let emitted = run_py_pipeline("dpc_ldb5d", &exported, &isa_path, "auto");
     let asm_text = emitted["asm"].as_str().unwrap();
-    // Live-verified DSP0 silicon law (2026-12-29): `ldb5d`/`ldb5ds` do NOT address
-    // fixed `[0xa000+imm]` when `h5 != 0` (`ldb5ds r0, 8, 0` misses `[0xa008]`).
-    // Fixed Bank-5 DPC accesses must emit exact 2-word `ld`/`st`, never `ldb5d`.
+    // Live-verified DSP0 & DSP4 silicon law (2026-12-29): `ldb5d`/`ldb5ds` address
+    // fixed `[0xa000 + 16*N + Y]` (`0xa000..0xa07f`) independent of `h4..h7`,
+    // saving 1 halfword per direct Bank-5 access vs 3-word `ld`/`st`.
     assert!(
-        asm_text.contains("[a000]") && asm_text.contains("[a025]") && !asm_text.contains("ldb5d "),
-        "expected fixed `ld [a000]`/`[a025]` (not `ldb5d`), got:\n{asm_text}"
+        asm_text.contains("ldb5d ") && asm_text.contains(", 0, 0") && asm_text.contains(", 5, 2"),
+        "expected compact `ldb5d` for `[a000]` (0,0) and `[a025]` (5,2), got:\n{asm_text}"
     );
 }
 

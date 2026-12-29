@@ -461,7 +461,7 @@ fn clear_run_spans_compact_and_10bit() {
 
     let exp = export(&k);
     let mn = exported_mnemonics(&exp);
-    assert!(mn.iter().any(|m| m == "stb1_70"), "offsets 0..16 should offer compact store: {mn:?}");
+    assert!(mn.iter().any(|m| m == "stb1idx_h4"), "offsets 0..16 should offer compact non-post-inc store: {mn:?}");
     assert!(mn.iter().any(|m| m == "stf"), "offsets 16..20 should offer 10-bit stf: {mn:?}");
 }
 

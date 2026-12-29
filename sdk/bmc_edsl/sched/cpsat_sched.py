@@ -69,11 +69,11 @@ SHIFTER_MNEMS: frozenset[str] = frozenset(
     ("shl", "shr", "shrn", "frexp", "shl1", "shr1", "shrn1", "frexp1", "cmp", "f5")
 )
 MINMAX_MNEMS: frozenset[str] = frozenset(
-    ("min", "max", "minn", "maxn", "absy", "absx", "absxy", "absxf", "absyf", "absxi", "absxif", "absyi", "absyif")
+    ("min", "max", "minn", "maxn", "absy", "absx", "absxy", "absxf", "absyf", "absxi", "absxif", "absyi", "absyif", "cmp")
 )
 # Bump whenever class table / per-cycle hardware constraints change so stage
 # cache entries from older scheduler models are never reused.
-SCHED_MODEL_VERSION = 5
+SCHED_MODEL_VERSION = 8
 SFU_MNEMS: frozenset[str] = frozenset(
     ("expsplit", "recipseed", "sqrtsplit", "log2split", "atanhsplit")
 )
@@ -254,6 +254,13 @@ class BlockProblem:
     # PC+1, so any write to these registers at cycle 0 is overwritten by the
     # callee).
     entry_clobbers: tuple[int, ...] = ()
+    # Cross-block SSA block-parameter bindings `(arg_val_id, target_param_val_id)`.
+    param_binds: tuple[tuple[int, int], ...] = ()
+    # Rolling-window cross-boundary min-cycle / tail-margin constraints:
+    # `min_start[inst_id]`: earliest legal local cycle (for incoming `min_delta >= 2` / latency > 0).
+    # `tail_margin[inst_id]`: required gap before `makespan` (for outgoing `min_delta >= 2` / latency > 0).
+    min_start: dict[int, int] = field(default_factory=dict)
+    tail_margin: dict[int, int] = field(default_factory=dict)
 
 
 def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
@@ -311,6 +318,7 @@ def parse_block_problem(raw: dict[str, Any]) -> BlockProblem:
         forbidden_regs=[int(r) for r in raw.get("forbidden_regs", ())],
         stock_cycles=raw.get("stock_cycles"),
         fill_delay_slots=bool(raw.get("fill_delay_slots", False)),
+        param_binds=tuple((int(p[0]), int(p[1])) for p in raw.get("param_binds", ())),
     )
     # Fail fast on broken f6 shadow windows (self-consuming op, predicated
     # window node): see `match_shadow_pairs`.
@@ -996,7 +1004,7 @@ def list_schedule_block(
             ):
                 return False
             unit_counts = [0, 0, 0, 0, 0]
-            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_setflags = n_ff = 0
+            n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_f6_h = n_setflags = n_ff = 0
             n_non_r_mac_c = 0
             n_stb2_8a = n_stb2_8c = 0
             cc_true: dict[int, int] = defaultdict(int)
@@ -1015,6 +1023,8 @@ def list_schedule_block(
                     n_bic += 1
                 if cand.mnemonic == "hset":
                     n_hset += 1
+                if cand.mnemonic == "f5" or (cand.mnemonic == "f6" and (cand.f6_y is None or cand.f6_y >= 8)):
+                    n_f6_h += 1
                 if cand.mnemonic == "setflags":
                     n_setflags += 1
                 # Indexed-store mix law (probe_stb2_8a 2026-12-23): an
@@ -1058,7 +1068,7 @@ def list_schedule_block(
                 cnt <= _bank_port_cap(bank, is_wr)
                 for (bank, is_wr), cnt in bank_ports.items()
             )
-            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+            if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                 fit = None
             else:
                 fit = _find_class_for_bundle(
@@ -1316,7 +1326,7 @@ def _inorder_schedule_block(
                 ):
                     continue
                 unit_counts = [0, 0, 0, 0, 0]
-                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_setflags = n_ff = 0
+                n_mac = n_jmp = n_ref = imm_bytes = max_imm = n_non_r_mac_c = n_expsplit = n_minmax = n_shifter = n_bic = n_hset = n_f6_h = n_setflags = n_ff = 0
                 n_stb2_8a = n_stb2_8c = 0
                 cc_true: dict[int, int] = defaultdict(int)
                 cc_false: dict[int, int] = defaultdict(int)
@@ -1333,6 +1343,8 @@ def _inorder_schedule_block(
                         n_bic += 1
                     if cand.mnemonic == "hset":
                         n_hset += 1
+                    if cand.mnemonic == "f5" or (cand.mnemonic == "f6" and (cand.f6_y is None or cand.f6_y >= 8)):
+                        n_f6_h += 1
                     if cand.mnemonic == "setflags":
                         n_setflags += 1
                     # Indexed-store mix law (probe_stb2_8a 2026-12-23).
@@ -1373,7 +1385,7 @@ def _inorder_schedule_block(
                     cnt <= _bank_port_cap(bank, is_wr)
                     for (bank, is_wr), cnt in bank_ports.items()
                 )
-                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
+                if total_mul > 2 or n_expsplit > 1 or n_minmax > 1 or n_shifter > 1 or n_bic > 1 or n_hset > 1 or n_setflags > 1 or n_ff > 1 or (n_hset > 0 and n_setflags > 0) or (n_hset > 0 and n_f6_h > 0) or (n_stb2_8a > 0 and n_stb2_8c > 0) or not port_ok:
                     fit = None
                 else:
                     fit = _find_class_for_bundle(
@@ -2019,6 +2031,12 @@ def schedule_block_cpsat(
     makespan = model.NewIntVar(1, horizon, "makespan")
     for i in range(n_insts):
         model.Add(makespan >= cycle[i] + 1)
+    for iid, ms in prob.min_start.items():
+        if iid in id_to_idx and ms > 0:
+            model.Add(cycle[id_to_idx[iid]] >= ms)
+    for iid, tm in prob.tail_margin.items():
+        if iid in id_to_idx and tm > 0:
+            model.Add(makespan >= cycle[id_to_idx[iid]] + 1 + tm)
 
     # --- B. SSA RAW & Effect/Memory Dependencies ---
     val_def_inst: dict[int, int] = {}
@@ -2351,6 +2369,16 @@ def schedule_block_cpsat(
         for k, cand in enumerate(inst.candidates)
         if cand.mnemonic == "hset"
     ]
+    # Live-verified DSP0/DSP2 silicon law (2026-12-29): `f5` (reads `h5`) and
+    # `f6 rD, -r4..-r7` (Y >= 8, `add_h_mod512`) share the H-reg pipe with `hset`:
+    # `f6(Y>=8) | hset` silently drops `f6` (DSP2), and `f5 | hset` silently drops
+    # BOTH `f5` and `hset` (DSP0 `b14_exp_stereo` L577). `f6(Y<8)` SAVE/POP is safe.
+    f6_h_cands: list[tuple[int, int]] = [
+        (i, k)
+        for i, inst in enumerate(prob.insts)
+        for k, cand in enumerate(inst.candidates)
+        if cand.mnemonic == "f5" or (cand.mnemonic == "f6" and (cand.f6_y is None or cand.f6_y >= 8))
+    ]
     setflags_cands: list[tuple[int, int]] = [
         (i, k)
         for i, inst in enumerate(prob.insts)
@@ -2508,6 +2536,9 @@ def schedule_block_cpsat(
             model.Add(sum(sf_terms) <= 1)
         if hset_terms and sf_terms:
             model.Add(sum(hset_terms) + sum(sf_terms) <= 1)
+        f6_h_terms = [exec_cand[i][k][t] for i, k in f6_h_cands if t in exec_cand[i][k]]
+        if hset_terms and f6_h_terms:
+            model.Add(sum(hset_terms) + sum(f6_h_terms) <= 1)
 
         # Slot-array prefix words: MAC `N` words + ref words + jmp words.
         mac_terms = [exec_cand[i][k][t] for i, k in unit_cands["M"] if t in exec_cand[i][k]]
@@ -3814,8 +3845,19 @@ def schedule_block_rolling(
     if init["status"] not in ("OPTIMAL", "FEASIBLE") or not HAS_ORTOOLS:
         return init
 
+    def _expand_empty_cycles(bundles: list[dict[str, Any]], total_cycles: int) -> list[dict[str, Any]]:
+        """Pad missing cycle indices with empty NOP placeholders so `cur_bundles[c]`
+        stays 1-to-1 with cycle `c` and `min_delta >= 2` gaps (e.g. `setflags -> cond`)
+        are never compacted out during rolling window splices."""
+        by_c = {int(b["cycle"]): b for b in bundles}
+        n_c = max(total_cycles, (max(by_c) + 1) if by_c else 0)
+        return [
+            by_c[c] if c in by_c else {"cycle": c, "class_hex": "0x0000", "layout": "", "word_len": 1, "ops": []}
+            for c in range(n_c)
+        ]
+
     id_to_idx = {inst.inst_id: idx for idx, inst in enumerate(prob.insts)}
-    cur_bundles = list(init["bundles"])
+    cur_bundles = _expand_empty_cycles(init["bundles"], int(init["cycles"]))
     cur_regs: dict[int, int] = dict(init["value_regs"])
 
     # Speedup flags (on by default; override with CPSAT_*=0).
@@ -3855,17 +3897,17 @@ def schedule_block_rolling(
         live_span: dict[int, tuple[int, int]] = {}
         for inst_i in prob.insts:
             for vv in inst_i.outputs:
-                dc = 0 if vv in prob.live_in else inst_cyc.get(inst_i.inst_id, 0)
+                dc = -1 if vv in prob.live_in else inst_cyc.get(inst_i.inst_id, 0)
                 uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
                 if vv in prob.live_out:
-                    uses.append(n_b - 1)
+                    uses.append(n_b)
                 live_span[vv] = (dc, max(uses) if uses else dc)
         for vv in prob.live_in:
             if vv not in live_span:
                 uses = [inst_cyc[u] for u in val_use_ids.get(vv, ()) if u in inst_cyc]
                 if vv in prob.live_out:
-                    uses.append(n_b - 1)
-                live_span[vv] = (0, max(uses) if uses else 0)
+                    uses.append(n_b)
+                live_span[vv] = (-1, max(uses) if uses else -1)
         _cached_spans["inst_cyc"] = inst_cyc
         _cached_spans["live_span"] = live_span
         _cached_spans["valid"] = True
@@ -4010,6 +4052,52 @@ def schedule_block_rolling(
         pinned_in_regs = {pinned[v] for v in win_live_in if v in pinned}
         win_entry_clob = tuple(sorted(win_ec - pinned_in_regs))
 
+        # Cross-boundary latency / min_delta >= 2 preservation:
+        # if an instruction before `win_start` feeds an instruction in `win_set` with
+        # `min_delta >= 2` (e.g. `setflags -> jmp|cond`, `ldreg_b* -> use`), constrain
+        # the consumer's earliest local cycle so rolling windows never compact the gap away.
+        win_min_start: dict[int, int] = {}
+        win_tail_margin: dict[int, int] = {}
+        inst_cyc_all, _ = _ensure_spans()
+        for d in prob.deps:
+            if d.soft or d.min_delta <= 1:
+                continue
+            s_in = d.src_inst in win_set
+            d_in = d.dst_inst in win_set
+            if not s_in and d_in:
+                cs = inst_cyc_all.get(d.src_inst)
+                if cs is not None and cs < win_start:
+                    req = cs + d.min_delta - win_start
+                    if req > 0:
+                        win_min_start[d.dst_inst] = max(win_min_start.get(d.dst_inst, 0), req)
+            elif s_in and not d_in:
+                cd = inst_cyc_all.get(d.dst_inst)
+                if cd is not None and cd >= win_end:
+                    margin = (d.min_delta - 1) - (cd - win_end)
+                    if margin > 0:
+                        win_tail_margin[d.src_inst] = max(win_tail_margin.get(d.src_inst, 0), margin)
+        # Also preserve latency > 0 SSA RAW edges (e.g. `ldreg_b*` latency=1 -> gap 2).
+        for inst in win_insts:
+            for v in inst.inputs:
+                src_id = val_def_id.get(v)
+                if src_id is not None and src_id not in win_set:
+                    cs = inst_cyc_all.get(src_id)
+                    if cs is not None and cs < win_start:
+                        src_lat = max((c.latency for c in prob.insts[id_to_idx[src_id]].candidates), default=0)
+                        req = cs + 1 + src_lat - win_start
+                        if req > 0:
+                            win_min_start[inst.inst_id] = max(win_min_start.get(inst.inst_id, 0), req)
+            src_lat = max((c.latency for c in inst.candidates), default=0)
+            if src_lat > 0:
+                for v in inst.outputs:
+                    for u_id in val_use_ids.get(v, ()):
+                        if u_id not in win_set:
+                            cd = inst_cyc_all.get(u_id)
+                            if cd is not None and cd >= win_end:
+                                margin = src_lat - (cd - win_end)
+                                if margin > 0:
+                                    win_tail_margin[inst.inst_id] = max(win_tail_margin.get(inst.inst_id, 0), margin)
+
         sub_prob = BlockProblem(
             name=f"{prob.name}_w{win_start}_{win_end}",
             num_values=prob.num_values,
@@ -4020,6 +4108,8 @@ def schedule_block_rolling(
             pinned_regs=pinned,
             stock_cycles=old_len,
             entry_clobbers=win_entry_clob,
+            min_start=win_min_start,
+            tail_margin=win_tail_margin,
         )
         return sub_prob, win_orig_cycle, win_allowed, old_len
 
@@ -4045,7 +4135,8 @@ def schedule_block_rolling(
         )
         if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
             old_words = sum(b["word_len"] for b in cur_bundles[win_start:win_end])
-            new_words = sum(b["word_len"] for b in sub_res["bundles"])
+            exp_sub = _expand_empty_cycles(sub_res["bundles"], int(sub_res["cycles"]))
+            new_words = sum(b["word_len"] for b in exp_sub)
             if sub_res["cycles"] < old_len or new_words < old_words:
                 if relax_boundary:
                     checked = _apply_boundary_renames(
@@ -4055,13 +4146,13 @@ def schedule_block_rolling(
                     if checked is None:
                         return False, old_len
                     updated_bundles, updated_regs = checked
-                    cur_bundles = updated_bundles[:win_start] + sub_res["bundles"] + updated_bundles[win_end:]
+                    cur_bundles = updated_bundles[:win_start] + exp_sub + updated_bundles[win_end:]
                     cur_regs = updated_regs
                 else:
-                    cur_bundles = cur_bundles[:win_start] + sub_res["bundles"] + cur_bundles[win_end:]
+                    cur_bundles = cur_bundles[:win_start] + exp_sub + cur_bundles[win_end:]
                     cur_regs.update(sub_res["value_regs"])
                 _cached_spans["valid"] = False
-                return True, sub_res["cycles"]
+                return True, len(exp_sub)
         return False, old_len
 
     # Dirty-window tracking (Speedup #1a, CPSAT_DIRTY_SKIP=1).
@@ -4237,7 +4328,8 @@ def schedule_block_rolling(
                     old_len = we - ws
                     if sub_res["status"] in ("OPTIMAL", "FEASIBLE") and sub_res["cycles"] <= old_len:
                         old_words = sum(b["word_len"] for b in cur_bundles[ws:we])
-                        new_words = sum(b["word_len"] for b in sub_res["bundles"])
+                        exp_sub = _expand_empty_cycles(sub_res["bundles"], int(sub_res["cycles"]))
+                        new_words = sum(b["word_len"] for b in exp_sub)
                         if sub_res["cycles"] < old_len or new_words < old_words:
                             if relax_boundary:
                                 checked = _apply_boundary_renames(
@@ -4247,13 +4339,13 @@ def schedule_block_rolling(
                                 if checked is None:
                                     continue
                                 updated_bundles, updated_regs = checked
-                                cur_bundles = updated_bundles[:ws] + sub_res["bundles"] + updated_bundles[we:]
+                                cur_bundles = updated_bundles[:ws] + exp_sub + updated_bundles[we:]
                                 cur_regs = updated_regs
                             else:
-                                cur_bundles = cur_bundles[:ws] + sub_res["bundles"] + cur_bundles[we:]
+                                cur_bundles = cur_bundles[:ws] + exp_sub + cur_bundles[we:]
                                 cur_regs.update(sub_res["value_regs"])
                             _cached_spans["valid"] = False
-                            _mark_dirty_after(ws, we, sub_res["cycles"])
+                            _mark_dirty_after(ws, we, len(exp_sub))
             bar.finish()
         elif direction == "fwd":
             # Track which windows are dirty before clearing for this pass.
@@ -4327,7 +4419,9 @@ def schedule_block_rolling(
         if par_pool is not None:
             par_pool.shutdown(wait=True)
 
-    # Renumber cycle indices cleanly.
+    # Renumber cycle indices cleanly (keeping empty-cycle `ops: []` stall NOP
+    # bundles intact so `emit_asm.py` emits `0x0001` for `min_delta >= 2` gaps).
+    total_cycles = len(cur_bundles)
     for idx, b in enumerate(cur_bundles):
         b["cycle"] = idx
     viol = _shadow_schedule_violation(prob, cur_bundles, cur_regs)
@@ -4342,7 +4436,7 @@ def schedule_block_rolling(
     out = {
         "name": prob.name,
         "status": "FEASIBLE",
-        "cycles": len(cur_bundles),
+        "cycles": total_cycles,
         "stock_cycles": prob.stock_cycles,
         "fill_delay_slots": prob.fill_delay_slots,
         "total_words": sum(b["word_len"] for b in cur_bundles),
@@ -4532,11 +4626,20 @@ def schedule_kernel_blocks(
     """Schedule all basic blocks of a kernel, propagating cross-block live value register pins."""
     global_regs: dict[int, int] = {}
     results: list[dict[str, Any]] = []
-    for raw_b in raw_blocks:
-        prob = parse_block_problem(raw_b)
+
+    def _apply_pins(prob: BlockProblem) -> None:
         for v in set(prob.live_in) | set(prob.live_out):
             if v in global_regs and v not in prob.pinned_regs:
                 prob.pinned_regs[v] = global_regs[v]
+        # Bind materialized block-parameter copies (`branch_val` / `JumpTarget::args`)
+        # to the merge block's parameter register when already chosen by an earlier arm.
+        for arg_v, param_v in prob.param_binds:
+            if param_v in global_regs and arg_v not in prob.pinned_regs:
+                prob.pinned_regs[arg_v] = global_regs[param_v]
+
+    for raw_b in raw_blocks:
+        prob = parse_block_problem(raw_b)
+        _apply_pins(prob)
         sched = schedule_block(prob, classes, **kwargs)
         if sched.get("status") == "INFEASIBLE" and any(
             d.get("exact_delta") == 0 and d.get("soft") for d in raw_b.get("deps", [])
@@ -4552,11 +4655,24 @@ def schedule_kernel_blocks(
                 if not (d.get("exact_delta") == 0 and d.get("soft"))
             ]
             prob = parse_block_problem(stripped)
-            for v in set(prob.live_in) | set(prob.live_out):
-                if v in global_regs and v not in prob.pinned_regs:
-                    prob.pinned_regs[v] = global_regs[v]
+            _apply_pins(prob)
             sched = schedule_block(prob, classes, **kwargs)
             sched["pins_stripped"] = True
+        if (
+            sched.get("status") == "INFEASIBLE"
+            and HAS_ORTOOLS
+            and len(prob.insts) <= 64
+        ):
+            # Small successor blocks with inherited cross-block `pinned_regs`
+            # can exhaust the greedy in-order packing ladder even when a valid
+            # coloring exists; fall back to exact CP-SAT (Item 2.2).
+            exact_kw = dict(kwargs)
+            exact_kw["mode"] = "cpsat"
+            exact_kw["strict_no_regression"] = False
+            sched_exact = schedule_block(prob, classes, **exact_kw)
+            if sched_exact.get("status") in ("OPTIMAL", "FEASIBLE"):
+                sched = sched_exact
+                sched["exact_pin_fallback"] = True
         fb = _forbidden_mnemonics(prob)
         if (
             fb
@@ -4573,8 +4689,13 @@ def schedule_kernel_blocks(
                 prob, classes, forbid_mnemonics=frozenset(fb), **kwargs
             )
             sched["forbidden_repair"] = True
-        for v_k, reg in sched.get("value_regs", {}).items():
+        vr = sched.get("value_regs", {})
+        for v_k, reg in vr.items():
             global_regs[int(v_k)] = int(reg)
+        # First incoming arm to a merge block fixes the target block param's register.
+        for arg_v, param_v in prob.param_binds:
+            if param_v not in global_regs and arg_v in vr:
+                global_regs[param_v] = int(vr[arg_v])
         results.append(sched)
     return results
 

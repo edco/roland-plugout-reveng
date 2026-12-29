@@ -927,6 +927,8 @@ impl<'a> Lifter<'a> {
             OpKind::PhAbs => Op::PhAbs(self.expect_val(blk, ops[0])),
             OpKind::PhClamp => Op::PhClamp(self.expect_val(blk, ops[0])),
             OpKind::PhWrap => Op::PhWrap(self.expect_val(blk, ops[0])),
+            OpKind::Frac => Op::Frac(self.expect_val(blk, ops[0])),
+            OpKind::FloorQ14 => Op::FloorQ14(self.expect_val(blk, ops[0])),
             OpKind::PhTri => Op::PhTri(self.expect_val(blk, ops[0])),
             OpKind::PhMod2 => Op::PhMod2(self.expect_val(blk, ops[0])),
             OpKind::PhNeg => Op::PhNeg(self.expect_val(blk, ops[0])),

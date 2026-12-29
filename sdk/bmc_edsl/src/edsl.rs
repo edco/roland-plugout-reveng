@@ -414,6 +414,10 @@ impl Sig {
 
     pub fn clamp_unit(self) -> Sig { with_ctx(|c| c.expr(Expr::PhClamp(self))) }
     pub fn wrap(self) -> Sig { with_ctx(|c| c.expr(Expr::PhWrap(self))) }
+    /// `f4 rD, rY` (`Y < 8`): fractional part `x - floor(x)` in `[0, 1)`.
+    pub fn frac(self) -> Sig { with_ctx(|c| c.expr(Expr::Frac(self))) }
+    /// `f4 rD, -rY` (`Y >= 8`): Q14 index floor `floor(x * 16384) / 16384`.
+    pub fn floor_q14(self) -> Sig { with_ctx(|c| c.expr(Expr::FloorQ14(self))) }
     pub fn tri(self) -> Sig { with_ctx(|c| c.expr(Expr::PhTri(self))) }
     pub fn mod2(self) -> Sig { with_ctx(|c| c.expr(Expr::PhMod2(self))) }
 
@@ -1245,6 +1249,8 @@ enum Expr {
     Bic(Sig, Sig),
     PhClamp(Sig),
     PhWrap(Sig),
+    Frac(Sig),
+    FloorQ14(Sig),
     PhTri(Sig),
     PhMod2(Sig),
     Floor(Sig),
@@ -1644,7 +1650,7 @@ impl Lowerer {
             let b = node.home;
             match &node.kind {
                 Expr::Barrier(x) | Expr::Neg(x) | Expr::Abs(x) | Expr::ScalePow2(x, _)
-                | Expr::PhClamp(x) | Expr::PhWrap(x) | Expr::PhTri(x) | Expr::PhMod2(x)
+                | Expr::PhClamp(x) | Expr::PhWrap(x) | Expr::Frac(x) | Expr::FloorQ14(x) | Expr::PhTri(x) | Expr::PhMod2(x)
                 | Expr::Floor(x) | Expr::Ceil(x) | Expr::Sign(x) => mark(b, *x),
                 Expr::Add(x, y) | Expr::Sub(x, y) | Expr::Mul(x, y) | Expr::Min(x, y)
                 | Expr::Max(x, y) | Expr::Ldexp(x, y) | Expr::Bitwise(_, x, y) | Expr::Bic(x, y)
@@ -1860,6 +1866,8 @@ impl Lowerer {
                 self.emit(None, Op::PhClamp(a))[0]
             }
             Expr::PhWrap(x) => { let a = self.lower_val(x); self.emit(None, Op::PhWrap(a))[0] }
+            Expr::Frac(x) => { let a = self.lower_val(x); self.emit(None, Op::Frac(a))[0] }
+            Expr::FloorQ14(x) => { let a = self.lower_val(x); self.emit(None, Op::FloorQ14(a))[0] }
             Expr::PhTri(x) => { let a = self.lower_val(x); self.emit(None, Op::PhTri(a))[0] }
             Expr::PhMod2(x) => { let a = self.lower_val(x); self.emit(None, Op::PhMod2(a))[0] }
             Expr::Floor(x) => { let a = self.lower_val(x); self.emit(None, Op::Floor(a))[0] }

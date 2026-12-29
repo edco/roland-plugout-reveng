@@ -409,4 +409,49 @@ fn custom_reg_abi_preserve_and_fused_call_reg_if_else() {
     }
 }
 
+#[test]
+fn branch_val_param_binds_and_add_h_mod512_selectors() {
+    use bmc_edsl::ir::HReg;
+
+    // 1. `branch_val` returning two differently-loaded values through an SSA block param.
+    let mut prog = Program::new("bv_and_f6h");
+    prog.set_main(|k| {
+        let sel = k.slot(0x2010).get();
+        let a = k.slot(0x2011).get();
+        let b = k.slot(0x2012).get();
+        let merged = k.branch_val(
+            sel.gt(0.0),
+            move |_k| (a * 2.0).round(),
+            move |_k| (b * -0.5).round(),
+        );
+        k.slot(0x2000).set(merged);
+
+        // 2. `AddHMod512` for all 4 h-regs must emit `-r4`, `-r5`, `-r6`, `-r7` (not hardcoded `-r7`).
+        let v = k.slot(0x2013).get();
+        k.slot(0x2001).set(k.add_h_mod512(v, HReg::H4));
+        k.slot(0x2002).set(k.add_h_mod512(v, HReg::H5));
+        k.slot(0x2003).set(k.add_h_mod512(v, HReg::H6));
+        k.slot(0x2004).set(k.add_h_mod512(v, HReg::H7));
+    });
+
+    let (isa, bridge, validated) = load_isa_and_bridge();
+    let exported = prog
+        .export_bundles(&isa, &bridge, &validated, &ExportConfig::default())
+        .expect("export bv_and_f6h");
+
+    // Verify `param_binds` were emitted on both branch arms of `branch_val`.
+    let total_binds: usize = exported.main.blocks.iter().map(|b| b.param_binds.len()).sum();
+    assert_eq!(total_binds, 2, "expected 2 param_binds (one per branch_val arm), got {total_binds}");
+
+    // Link via Python (`cpsat_sched.py` + `emit_asm.py`) and verify exact `-r4..-r7` emission.
+    let linked = link_via_python(&serde_json::to_string(&exported).unwrap(), "bv_and_f6h", 0);
+    let disasm = linked["disasm"].as_str().unwrap();
+    for reg in ["-r4", "-r5", "-r6", "-r7"] {
+        assert!(
+            disasm.contains(&format!(", {reg}")),
+            "expected f6 {reg} in linked disasm:\n{disasm}"
+        );
+    }
+}
+
 

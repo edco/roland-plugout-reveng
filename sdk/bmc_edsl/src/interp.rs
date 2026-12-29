@@ -585,6 +585,15 @@ impl<H: HardwareHooks> Interpreter<H> {
                 set1!(pack_q64(clamped));
             }
             Op::PhWrap(a) => set1!(pack_q64(wrap_unit_q64(vals[a.0 as usize].to_q64()))),
+            Op::Frac(a) => {
+                let q = vals[a.0 as usize].to_q64();
+                set1!(pack_q64(q.rem_euclid(ONE_Q64)));
+            }
+            Op::FloorQ14(a) => {
+                let q = vals[a.0 as usize].to_q64();
+                let step = ONE_Q64 >> 14;
+                set1!(pack_q64(q - q.rem_euclid(step)));
+            }
             Op::PhTri(a) => {
                 let q = vals[a.0 as usize].to_q64();
                 let w = wrap_unit_q64(-q - (3 * ONE_Q64 / 2));

@@ -1578,10 +1578,11 @@ fn law24_yform_refuses_register_y_at_binding_level() {
 
 #[test]
 fn law30_stb1_70_bank1_h4_emission() {
-    // Semantic law (P8-S2): h4 = 0, Y = 2 -> B1[2] <- 3.625.
+    // Semantic law (P8-S2 + Law 38 DSP5 2026-12-29): mode 0x70 is Bank-1 h4-indexed
+    // WITH post-increment (`h4 += 1`): h4 = 0, Y = 2 -> B1[2] <- 3.625, h4 <- 1.
     let k = build_kernel("law30_stb1_70", |kb| {
         kb.set_hreg(HReg::H4, DspWord::ZERO.add_index_16384(0));
-        kb.store_indexed(MemBank::Bank1, HReg::H4, 2, w(3.625));
+        kb.store_indexed_post_inc(MemBank::Bank1, HReg::H4, 2, w(3.625));
     });
     let mut state = MachineState::new(0x0800, 0x0010);
     Interpreter::new(McHooks).step(&k, &mut state).expect("law30 kernel must run");
@@ -1589,6 +1590,11 @@ fn law30_stb1_70_bank1_h4_emission() {
         state.read_mem(MemAddr { bank: MemBank::Bank1, offset: 2 }),
         w(3.625),
         "stb1_70 law: bank1[h4 + Y] <- r (P8-S2: h4=0, Y=2 -> B1[2])"
+    );
+    assert_eq!(
+        state.hregs[HReg::H4.index()].to_index_16384(),
+        1,
+        "stb1_70 law (Law 38): mode 0x70 post-increments h4 += 1"
     );
 
     // Bridge policy + export offer.
@@ -1606,7 +1612,7 @@ fn law30_stb1_70_bank1_h4_emission() {
         .collect();
     assert!(
         offered.contains(&"stb1_70"),
-        "bank1[h4 + Y<16] store must offer the stb1_70 form: {offered:?}"
+        "bank1[h4 + Y<16] post-inc store must offer the stb1_70 form: {offered:?}"
     );
 }
 

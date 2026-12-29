@@ -411,6 +411,32 @@ def format_unit_tokens(
         and len(in_regs) == 1
     )
 
+    # `add3 rD, rX, Y` (live-verified DSP2 2026-12-29): `rD <- rD + rX + Y`,
+    # bit-identical to single-round `sum8` (including `-rY` and `#imm`).
+    # Drop the one `dest_read(D)` operand sharing `out_regs[0]` from `in_regs`,
+    # and if one of the two remaining register operands is negated, place it in `Y`.
+    if mnem == "add3" and out_regs:
+        rd = out_regs[0]
+        dropped = False
+        rem_regs: list[int] = []
+        rem_neg: list[bool] = []
+        for r, n in zip(in_regs, in_neg):
+            if not dropped and r == rd and not n:
+                dropped = True
+                continue
+            rem_regs.append(r)
+            rem_neg.append(n)
+        if len(rem_regs) == 2 and rem_neg[0] and not rem_neg[1]:
+            rem_regs.reverse()
+            rem_neg.reverse()
+        in_regs, in_neg = rem_regs, rem_neg
+
+    # `subxy rD, rX, Y` computes `Y - rX`. When lowered from `Op::Add(NegVal(x), y)`
+    # (`imm - rX` or `-rX - rY`), `in_neg[0]` is True; clear it because `subxy` itself
+    # negates `X`.
+    if mnem == "subxy" and in_neg and in_neg[0]:
+        in_neg[0] = False
+
     # `ymacd rD, rX, rY` is the corrected law-14 single-destination op
     # (live-verified 3/3 on DSP5): `rD <- rY + rD * rX`; `rX` and `rY` untouched.
     # The `dest_read(D)` operand shares rD's register (RMW pair), so it is dropped
@@ -515,6 +541,11 @@ def format_unit_tokens(
                 tokens.append(fmt_reg(r, neg))
         return f"{mnem} " + ", ".join(tokens)
 
+    if mnem.startswith("streg_b") and list(shown) == ["R", "Y"]:
+        # `isa_bridge.toml` inputs are `[Y(addr), R(data)]`, while `isa.json` shows `[R, Y]`
+        # and requires `Y >= 8` (`8 + addr_reg`) for stores vs `Y < 8` for `ldreg_b*` loads.
+        return f"{mnem} {fmt_reg(in_regs[1])}, {in_regs[0] + 8}"
+
     in_cursor = 0
     tokens: list[str] = []
     for fname in shown:
@@ -545,21 +576,22 @@ def format_unit_tokens(
             # raw bits satisfy the field (asm literal matching, law 25/26).
             tokens.append(f"r{nums['Y']}")
         elif mnem == "f6" and fname == "Y" and "Y" in nums:
-            # Shadow-bank selectors (law 25, measured 2026-12-21 + program-level
-            # A/B 2026-12-24): literal Y = SAVE(r0)/POP(r1)/PEEK(r2); isa.json
-            # pins the variant by exact `when.Y`, and the operand's raw bits
-            # satisfy the literal field (see asm._variant_for literal matching).
-            tokens.append(f"r{nums['Y']}")
+            # Y = 0..7: shadow-bank selectors (`r0`..`r7`, law 25).
+            # Y = 12..15 (8 + hreg 4..7): `rD <- (rD + h(Y-8)) mod 512` (`-r4`..`-r7`,
+            # live-verified DSP2 2026-12-29: [5, 9, 17, 33]).
+            y_val = nums["Y"]
+            tokens.append(f"-r{y_val - 8}" if y_val >= 8 else f"r{y_val}")
         elif mnem == "f6" and fname == "Y":
             # Live-verified DSP2: `f6 rD, -r7` (0xdf6f) adds `h7`.
             tokens.append("-r7")
         elif fname in nums:
             tokens.append(str(nums[fname]))
         elif mnem.startswith(("ldreg_b", "streg_b")) and fname == "Y":
-            # `isa.json` encodes the indirect address register as a bare number `0..7`, not `rN`.
+            # `isa.json` encodes the indirect address register as a bare number:
+            # `0..7` for `ldreg_b*` (`Y < 8`) and `8..15` (`8 + reg`) for `streg_b*` (`Y >= 8`).
             r = in_regs[in_cursor]
             in_cursor += 1
-            tokens.append(str(r))
+            tokens.append(str(r + 8 if mnem.startswith("streg_b") else r))
         elif meta["family"] == "transfer" and fname == "Y" and meta.get("ref_addr") is not None:
             tokens.append(str(meta["ref_addr"] & 0xF))
         elif meta["family"] == "transfer" and fname == "N" and meta.get("ref_addr") is not None:
@@ -684,15 +716,6 @@ def emit_kernel(
             res = assembler.assemble(patched)
             if not res.ok:
                 raise RuntimeError(f"final assembly failed:\n{patched}\nerrors: {res.errors}")
-            for unit in patched.split("|"):
-                unit = unit.strip()
-                if unit and unit.split(maxsplit=1)[0] == "add3":
-                    raise RuntimeError(
-                        "silicon law (DSP5 2026-12-22, k42 Tier-2a cert): the add-unit "
-                        f"3-input `add3` is NOT the single-round (a+b+c).round() the eDSL "
-                        "models (bit-exact diff at 0x2590); 3-input single-round nodes "
-                        f"must use `sum8`. Offending bundle: {patched!r}"
-                    )
             final_lines.append(patched)
             final_words.extend(res.words)
             if delay_nop:

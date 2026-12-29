@@ -35,6 +35,11 @@ pub struct BlockProblemJson {
     /// blocks; only kernels that place ops after a control op opt in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fill_delay_slots: bool,
+    /// Cross-block SSA block-parameter bindings `(arg_val_id, target_param_val_id)`
+    /// materialized as tail `Op::Mov` copies so `schedule_kernel_blocks` keeps
+    /// every incoming arm of a merge block (e.g. `branch_val`) in one register.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_binds: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -378,7 +383,20 @@ pub fn export_kernel_bundle(
         work.num_values = next_val;
     }
 
-    let (live_in_map, live_out_map) = compute_block_liveness(&work);
+    // 0b. Materialize cross-block SSA block-parameter copies (`branch_val` /
+    //     `JumpTarget::args`) so every incoming arm writes the merge block's
+    //     parameter register consistently across `schedule_kernel_blocks`.
+    let param_binds_by_block =
+        materialize_block_param_copies(&mut work, &mut next_val, &mut next_inst);
+    work.num_values = next_val;
+
+    let (live_in_map, mut live_out_map) = compute_block_liveness(&work);
+    for (bid, binds) in &param_binds_by_block {
+        let entry = live_out_map.entry(*bid).or_default();
+        for &(copy_v, _) in binds {
+            entry.insert(copy_v);
+        }
+    }
     let forbidden_regs: Vec<u8> = work
         .reg_abi
         .as_ref()
@@ -501,6 +519,10 @@ pub fn export_kernel_bundle(
         }
         spill_reports.push(report);
 
+        let param_binds = param_binds_by_block
+            .get(&bid)
+            .cloned()
+            .unwrap_or_default();
         let prob = export_single_block(
             &work.name,
             &work.blocks[bi],
@@ -514,6 +536,7 @@ pub fn export_kernel_bundle(
             cfg,
             &mut next_inst,
             &mut inst_meta,
+            param_binds,
         )?;
         blocks.push(prob);
     }
@@ -1139,6 +1162,7 @@ fn export_single_block(
     cfg: &ExportConfig,
     next_inst: &mut u32,
     inst_meta: &mut BTreeMap<u32, InstMetaJson>,
+    param_binds: Vec<(u32, u32)>,
 ) -> Result<BlockProblemJson, ExportError> {
     // Rebase stock `origin_bundle` to 0-based within this block for CP-SAT hints.
     let min_origin = blk
@@ -1193,6 +1217,11 @@ fn export_single_block(
                 }
                 Operand::Imm(..) | Operand::Poked(..) => {}
             });
+            // `f4 rD, -rY` (`Op::FloorQ14`, `Y >= 8`) uses bit 3 of `Y` as its mode
+            // selector (Q14 floor vs `[0, 1)` frac), written `-rY` in assembly syntax.
+            if matches!(inst.op, Op::FloorQ14(_)) && !in_neg.is_empty() {
+                in_neg[0] = true;
+            }
         }
         let outputs: Vec<u32> = inst.results.iter().map(|v| v.0).collect();
 
@@ -1384,6 +1413,7 @@ fn export_single_block(
         forbidden_regs: forbidden_regs.to_vec(),
         stock_cycles,
         fill_delay_slots,
+        param_binds,
     })
 }
 
@@ -1564,10 +1594,22 @@ fn enumerate_candidates(
             let mut cands = Vec::new();
             for (x, y) in [(*a, *b), (*b, *a)] {
                 cands.extend(match_op_rules(block, inst, OpKind::Add, &[x, y], &inst.results, poked_imms, rules, cfg, false)?);
+                // `subxy rD, rX, Y` computes `Y - rX` (silicon-verified for reg, `-rY`, and `#imm`).
+                // Offer it for `imm - rX` and `-rX - rY` (forms `addxy` cannot encode in 1 op).
                 if let Operand::NegVal(neg_v) = x {
-                    cands.extend(match_op_rules(
-                        block, inst, OpKind::Sub, &[Operand::Val(neg_v), y], &inst.results, poked_imms, rules, cfg, false
-                    )?);
+                    if matches!(y, Operand::Imm { .. } | Operand::NegVal(_)) {
+                        cands.extend(match_op_rules(
+                            block,
+                            inst,
+                            OpKind::Sub,
+                            &[Operand::Val(neg_v), y],
+                            &inst.results,
+                            poked_imms,
+                            rules,
+                            cfg,
+                            false,
+                        )?);
+                    }
                 }
             }
             dedup_candidates(&mut cands);
@@ -1689,6 +1731,8 @@ fn enumerate_candidates(
         Op::PhAbs(x) => match_op_rules(block, inst, OpKind::PhAbs, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
         Op::PhClamp(x) => match_op_rules(block, inst, OpKind::PhClamp, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
         Op::PhWrap(x) => match_op_rules(block, inst, OpKind::PhWrap, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::Frac(x) => match_op_rules(block, inst, OpKind::Frac, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
+        Op::FloorQ14(x) => match_op_rules(block, inst, OpKind::FloorQ14, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
         Op::PhTri(x) => match_op_rules(block, inst, OpKind::PhTri, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
         Op::PhMod2(x) => match_op_rules(block, inst, OpKind::PhMod2, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
         Op::PhNeg(x) => match_op_rules(block, inst, OpKind::PhNeg, &[Operand::Val(*x)], &inst.results, poked_imms, rules, cfg, false),
@@ -2704,6 +2748,8 @@ fn build_dep_edges(
                 | Op::PhAbs(_)
                 | Op::PhClamp(_)
                 | Op::PhWrap(_)
+                | Op::Frac(_)
+                | Op::FloorQ14(_)
                 | Op::PhTri(_)
                 | Op::PhMod2(_)
                 | Op::Floor(_)
@@ -2787,6 +2833,65 @@ fn build_dep_edges(
 // =============================================================================
 // 9. Cross-Block Liveness (`live_in` / `live_out` per Basic Block)
 // =============================================================================
+
+/// Materialize an `Op::Mov(arg) -> copy_v` copy at the end of any block that
+/// passes `args` to a successor block's SSA `params` (e.g. `branch_val`),
+/// returning `(copy_v, target_param_v)` bindings per source block. Each copy
+/// gets a fresh `ValueId` so its cross-block pin never conflicts with `arg`'s
+/// own uses/pins in the source block.
+fn materialize_block_param_copies(
+    kernel: &mut Kernel,
+    next_val: &mut u32,
+    next_inst: &mut u32,
+) -> BTreeMap<BlockId, Vec<(u32, u32)>> {
+    let params_by_block: BTreeMap<BlockId, Vec<ValueId>> = kernel
+        .blocks
+        .iter()
+        .map(|b| (b.id, b.params.clone()))
+        .collect();
+    let mut binds_by_block: BTreeMap<BlockId, Vec<(u32, u32)>> = BTreeMap::new();
+    for blk in &mut kernel.blocks {
+        let mut copies: Vec<Inst> = Vec::new();
+        let mut binds: Vec<(u32, u32)> = Vec::new();
+        let mut rewrite_target = |t: &mut JumpTarget| {
+            if t.args.is_empty() {
+                return;
+            }
+            let target_params = match params_by_block.get(&t.block) {
+                Some(ps) => ps,
+                None => return,
+            };
+            for (arg, &param) in t.args.iter_mut().zip(target_params.iter()) {
+                let copy_v = ValueId(*next_val);
+                *next_val += 1;
+                let iid = InstId(*next_inst);
+                *next_inst += 1;
+                copies.push(Inst {
+                    id: iid,
+                    op: Op::Mov(Operand::Val(*arg)),
+                    results: vec![copy_v],
+                    pred: None,
+                    origin: None,
+                });
+                binds.push((copy_v.0, param.0));
+                *arg = copy_v;
+            }
+        };
+        match &mut blk.term {
+            Terminator::Jump(t) => rewrite_target(t),
+            Terminator::Branch { if_true, if_false, .. } => {
+                rewrite_target(if_true);
+                rewrite_target(if_false);
+            }
+            Terminator::Return => {}
+        }
+        if !copies.is_empty() {
+            blk.insts.extend(copies);
+            binds_by_block.insert(blk.id, binds);
+        }
+    }
+    binds_by_block
+}
 
 fn compute_block_liveness(
     kernel: &Kernel,
@@ -3038,10 +3143,10 @@ fn build_inst_meta(
             }
         }
         Op::ShadowSave { .. } | Op::ShadowPop { .. } | Op::ShadowPeek { .. }
-        | Op::ShadowNoop { .. } => {
-            // Literal Y selector fields for the f6 shadow bank (emit_asm.py renders
-            // `numbers` fields literally; isa.json pins the variant by exact `when.Y`).
-            // One source with CandidateJson.f6_y (shadow_f6_y) - no drift.
+        | Op::ShadowNoop { .. } | Op::AddHMod512 { .. } => {
+            // Literal Y selector fields for the f6 shadow bank and h-reg add
+            // (`AddHMod512`: Y = 8 + hreg number, h4..h7 -> 12..15, rendered
+            // as `-r4..-r7` in emit_asm.py). One source with CandidateJson.f6_y.
             numbers.insert("Y".into(), i32::from(shadow_f6_y(&inst.op).unwrap()));
         }
         Op::MarkerNoop { y } => { numbers.insert("Y".into(), i32::from(*y)); }
@@ -3269,7 +3374,7 @@ fn rewrite_inst_val(inst: &mut Inst, from: u32, to: u32) -> bool {
             if let Some(wo) = w { c |= rw_op(wo, f, t); }
             c | rw_term(p2, f, t)
         }
-        Op::ScalePow2 { x, .. } | Op::PhClamp(x) | Op::PhWrap(x) | Op::PhTri(x) | Op::PhMod2(x)
+        Op::ScalePow2 { x, .. } | Op::PhClamp(x) | Op::PhWrap(x) | Op::Frac(x) | Op::FloorQ14(x) | Op::PhTri(x) | Op::PhMod2(x)
         | Op::PhAbs(x) | Op::PhNeg(x)
         | Op::Sign(x) | Op::Frexp(x) | Op::RecipSeed(x) | Op::SqrtSplit(x) | Op::ExpSplit(x)
         | Op::Log2Split(x) | Op::AtanhSplit(x) | Op::Floor(x) | Op::Ceil(x) => rw_val(x, f, t),
