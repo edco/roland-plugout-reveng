@@ -13316,14 +13316,6 @@
       "layout": "MMTNN",
       "status": "measured"
     },
-    "0x114": {
-      "layout": "MMTNN",
-      "status": "inferred",
-      "$doc": "2026-12-13 silicon-verified unit prefix (MMT, replacing heuristic TRR): 168/168 live classes confirmed on MC-101 DSP4 silicon against closed-form class-ROM law (isa.synthesize_layout). Status kept at inferred pending per-length N/R/I slot-array certification.",
-      "status_by_length": {
-        "5": "measured"
-      }
-    },
     "0x118": {
       "layout": "MABN",
       "status": "measured"
