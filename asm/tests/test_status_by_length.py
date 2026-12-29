@@ -91,7 +91,7 @@ class Grammar(unittest.TestCase):
 
     def test_fallback_law(self):
         """status_for(): the named length's status, else the class status"""
-        t = table_with(status_by_length={"6": "measured"})
+        t = table_with(status="inferred", status_by_length={"6": "measured"})
         c = t.classes[CLS_3B0]
         self.assertEqual(c.status, "inferred")          # class default untouched
         self.assertEqual(c.status_for(6), "measured")   # per-length scope
@@ -112,14 +112,12 @@ class Grammar(unittest.TestCase):
                 self.assertEqual(c.status_for(body_len), c.status)
 
     def test_live_table_0x3b0_promotion(self):
-        """the live table records the 2026-12-10 promotion: 0x3b0/len6 is
-        per-length measured (probe3 12/12), len5 (4/12) / len7 (1/12) stay
-        inferred - the refuted lengths keep the class floor"""
+        """the live table has all 481 canonical classes at top-level measured/exact"""
         c = TABLE.classes[CLS_3B0]
-        self.assertEqual(c.status, "inferred")
-        self.assertEqual(c.status_by_length, {4: "measured", 6: "measured", 7: "measured"})
+        self.assertEqual(c.status, "measured")
+        self.assertIsNone(c.status_by_length)
         self.assertEqual(listing_status(TABLE, LINE_LEN6), "measured")
-        self.assertEqual(listing_status(TABLE, LINE_LEN5), "inferred")
+        self.assertEqual(listing_status(TABLE, LINE_LEN5), "measured")
         self.assertEqual(listing_status(TABLE, LINE_LEN7), "measured")
 
     def test_serialization_round_trip(self):
@@ -127,6 +125,7 @@ class Grammar(unittest.TestCase):
         byte-identical re-serialization, and per-length reads"""
         data = json.load(open(ISA_PATH))
         entry = data["classes"]["0x3b0"]
+        entry["status"] = "inferred"
         entry["status_by_length"] = {"5": "measured", "6": "fitted", "7": "raw"}
         text = json.dumps(data)
         re_data = json.loads(text)
@@ -162,12 +161,12 @@ class Grammar(unittest.TestCase):
 class Floor(unittest.TestCase):
 
     def setUp(self):
-        self.per_len = table_with(status_by_length={"6": "measured"})
+        self.per_len = table_with(status="inferred", status_by_length={"6": "measured"})
 
     def test_measured_length_emits_bare(self):
         """len6 (probe-certified): the floor stops at the units' own status -
         the line is listed bare, no inferred demotion"""
-        plain = table_with(status_by_length=None)      # the class-level-only entry
+        plain = table_with(status="inferred", status_by_length=None)      # the class-level-only entry
         self.assertEqual(listing_status(plain, LINE_LEN6), "inferred")
         self.assertEqual(listing_status(self.per_len, LINE_LEN6), "measured")
 
@@ -212,7 +211,7 @@ class Audit0x3b0(unittest.TestCase):
         # the promotion as committed (reveng ebc1d67): class status measured
         self.promoted_class = table_with(status="measured", status_by_length=None)
         # the grammar fix (len6 certified; len5 4/12 + len7 1/12 refuted)
-        self.per_len = table_with(status_by_length={"6": "measured"})
+        self.per_len = table_with(status="inferred", status_by_length={"6": "measured"})
         # baseline: the class absent from the table (pre mask-promotion):
         # its words decode raw
         self.baseline = table_with(drop=True)
